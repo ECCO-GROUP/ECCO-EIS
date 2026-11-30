@@ -221,7 +221,10 @@ the job again; it carries on where it stopped.
 
 The job's output file shows how it ended (exit status 0: all files in
 place; 1: not finished, submit again; 2: setup problem). `pfe` stands for
-several front ends, so consecutive jobs may run on different ones. If a
+several front ends, so consecutive jobs may run on different ones. NAS's
+balancer behind `ssh pfe` can pick a front end that compute nodes cannot
+reach, so the job tries the balancer's choice and then the other front
+ends listed in `/etc/ballastrc`, and logs the one it uses. If a
 job is killed before it stops itself (e.g. by `qdel`), it can leave
 `.emu_fetch.lock` behind, and a fetch on a different front end then
 refuses to start. Once you are sure no fetch is running, delete
