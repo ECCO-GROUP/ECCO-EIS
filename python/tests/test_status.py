@@ -43,7 +43,7 @@ def test_empty_directory(entries, tmp_path):
     assert (s.files_done, s.files_total, s.bytes_done, s.bytes_total) == (0, 4, 0, 10000)
     assert s.running is None
     text = format_status(s)
-    assert "0/4 files (0%) in place" in text
+    assert "0.0/0.0 GB (0%) in place, 0/4 files" in text
     assert "4 files (0.0 GB) still to fetch" in text
     assert "No fetch has run in this directory" in text
 
@@ -54,7 +54,7 @@ def test_partially_fetched_counts_verified_files(entries, tmp_path):
     state.record_verified(entries[3].path, entries[3].size, entries[3].md5)
     s = collect_status(entries, tmp_path)
     assert (s.files_done, s.bytes_done) == (2, 6000)
-    assert "2/4 files (50%) in place" in format_status(s)
+    assert "0.0/0.0 GB (60%) in place, 2/4 files" in format_status(s)
     assert "2 files (0.0 GB) still to fetch" in format_status(s)
 
 
@@ -178,7 +178,7 @@ def test_cli_status(entries, tmp_path, monkeypatch, capsys):
 
     assert cli.main(["inputs", "status", "--dir", str(root)]) == 0
     out = capsys.readouterr().out
-    assert "1/4 files (25%) in place" in out
+    assert "0.0/0.0 GB (10%) in place, 1/4 files" in out
     assert "all files of release test-release" in out
 
     assert cli.main(["inputs", "status", "--dir", str(root), "--tools", "samp"]) == 0

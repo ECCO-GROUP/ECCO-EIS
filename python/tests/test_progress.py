@@ -146,8 +146,8 @@ def test_eta_is_none_when_rate_is_zero():
 # ---- live line ----
 
 def test_live_line_matches_the_spec():
-    # The plan's example: "12,480/37,084 files (34%) · 61.2/181.5 GB ·
-    # 48 MB/s · elapsed 0:21 · ETA 0:42 · 3 retrying"
+    # "61.2/181.5 GB (34%) · 12,480/37,084 files · 48 MB/s ·
+    # elapsed 0:21 · ETA 0:42 · 3 retrying" (percent of GB, user 2026-12-01)
     clock = Clock()
     entries = _entries(37_084, 181_500_000_000 // 37_084)
     p = Progress(entries, clock=clock)
@@ -161,12 +161,24 @@ def test_live_line_matches_the_spec():
         p.retry_wait(path, True)
 
     line = p.line()
-    assert line.startswith("12,480/37,084 files (34%) · ")
+    gb_done = 12_480 * entries[0].size / GB
+    assert line.startswith(f"{gb_done:.1f}/181.5 GB (34%) · 12,480/37,084 files · ")
     assert " · 48 MB/s · " in line
     assert " · elapsed 0:21 · " in line
     assert line.endswith(" · 3 retrying")
-    gb_done = 12_480 * entries[0].size / GB
-    assert f" · {gb_done:.1f}/181.5 GB · " in line
+
+
+def test_percent_follows_bytes_not_files():
+    # One big file and nine small ones: the small ones done is 90% of
+    # the files but 10% of the bytes
+    entries = _entries(9, 1000) + [InventoryEntry("big.data", 81_000, "x")]
+    p = Progress(entries, clock=Clock())
+    for e in entries[:9]:
+        p.finish(TransferResult(e.path, DOWNLOADED), e)
+    assert p.line().startswith("0.0/0.0 GB (10%) · 9/10 files · ")
+    # A part-downloaded .part counts towards the percent
+    p.part_size("big.data", 40_500)
+    assert "GB (55%)" in p.line()
 
 
 def test_percent_never_shows_100_until_every_file_is_done():
@@ -174,9 +186,9 @@ def test_percent_never_shows_100_until_every_file_is_done():
     p = Progress(entries, clock=Clock())
     for e in entries[:999]:
         p.finish(TransferResult(e.path, DOWNLOADED), e)
-    assert "files (99%)" in p.line()
+    assert "GB (99%)" in p.line()
     p.finish(TransferResult(entries[999].path, DOWNLOADED), entries[999])
-    assert "files (100%)" in p.line()
+    assert "GB (100%)" in p.line()
 
 
 def test_live_line_shows_eta_dashes_and_failures():
@@ -204,7 +216,7 @@ def test_live_line_only_on_a_tty(tmp_path):
 
     out = io.StringIO()
     Reporter(p, tmp_path, stream=out, live=True, foreground=lambda: True).tick()
-    assert out.getvalue().startswith("\r0/1 files (0%)")
+    assert out.getvalue().startswith("\r0.0/0.0 GB (0%) · 0/1 files")
 
 
 def test_live_line_pauses_while_in_the_background(tmp_path):
@@ -262,7 +274,7 @@ def test_log_lines_every_log_interval_and_a_final_summary(tmp_path):
     r.close("finished", "1 downloaded, 0 skipped, 0 failed")
 
     lines = (tmp_path / "fetch_progress.log").read_text().splitlines()
-    progress_lines = [l for l in lines if "files (" in l]
+    progress_lines = [l for l in lines if " GB (" in l]
     assert len(progress_lines) == 4  # at 0, 60, 120 s, plus the final line
     assert lines[-1].endswith("finished: 1 downloaded, 0 skipped, 0 failed")
 

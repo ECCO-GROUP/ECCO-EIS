@@ -245,7 +245,7 @@ def test_status_after_a_fetch(remote, tmp_path, capsys):
     remote.requests.clear()
     assert cli.main(["inputs", "status", "--dir", str(root)]) == 0
     out = capsys.readouterr().out
-    assert "3/3 files (100%) in place" in out and "Last fetch finished" in out
+    assert "GB (100%) in place, 3/3 files" in out and "Last fetch finished" in out
     assert remote.requests == []  # status never contacts the server
 
 

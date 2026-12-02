@@ -6,7 +6,7 @@ lock, plus a short history of samples for the transfer rate. Reporter
 turns them into three outputs:
 
   - a live line, redrawn in place on a terminal:
-      12,480/37,084 files (34%) · 61.2/181.5 GB · 48 MB/s · elapsed 0:21 · ETA 0:42 · 3 retrying
+      61.2/181.5 GB (34%) · 12,480/37,084 files · 48 MB/s · elapsed 0:21 · ETA 0:42 · 3 retrying
   - <root>/fetch_progress.log: the same line, timestamped, every
     `log_interval` seconds, plus a final summary line (for runs left
     going under nohup/screen)
@@ -150,14 +150,19 @@ class Progress:
     def line(self):
         """The one-line progress summary."""
         files_done, files_total = self.files_done, self.files_total
-        # Round to the nearest percent, but show 100% only when all done
-        pct = round(100 * files_done / files_total) if files_total else 100
-        if pct == 100 and files_done < files_total:
+        bytes_done, bytes_total = self.bytes_done, self.bytes_total
+        # Percent of bytes (of files if all are empty), rounded to the
+        # nearest percent, but show 100% only when every file is done
+        if bytes_total:
+            pct = round(100 * bytes_done / bytes_total)
+        else:
+            pct = round(100 * files_done / files_total) if files_total else 100
+        if pct >= 100 and files_done < files_total:
             pct = 99
         eta = self.eta_seconds()
         parts = [
-            f"{files_done:,}/{files_total:,} files ({pct}%)",
-            f"{self.bytes_done / GB:.1f}/{self.bytes_total / GB:.1f} GB",
+            f"{bytes_done / GB:.1f}/{bytes_total / GB:.1f} GB ({pct}%)",
+            f"{files_done:,}/{files_total:,} files",
             f"{self.rate() / MB:.0f} MB/s",
             f"elapsed {format_hm(self.elapsed())}",
             f"ETA {format_hm(eta, round_up=True) if eta is not None else '--'}",

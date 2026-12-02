@@ -239,9 +239,9 @@ def test_fetch_writes_progress_log_and_final_summary(setup):
     assert summary.exit_code == EXIT_FAILURES
 
     log = (setup.root / "fetch_progress.log").read_text().splitlines()
-    progress_lines = [l for l in log if " files (" in l]
+    progress_lines = [l for l in log if " GB (" in l]
     assert len(progress_lines) >= 3  # several ticks during the run, plus the final one
-    assert progress_lines[-1].split(" ", 2)[2].startswith(f"{N_FILES - 1:,}/{N_FILES:,} files")
+    assert progress_lines[-1].split(" ", 2)[2].split(" · ")[1] == f"{N_FILES - 1:,}/{N_FILES:,} files"
     assert log[-1].endswith(f"finished: {N_FILES - 1} downloaded, 0 skipped, 1 failed")
 
     snap = json.loads((setup.root / ".emu_fetch_progress.json").read_text())

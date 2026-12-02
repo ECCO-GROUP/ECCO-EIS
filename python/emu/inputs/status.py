@@ -82,8 +82,13 @@ def collect_status(entries, root):
 
 def format_status(s, description="the selected files"):
     """Format a Status as the text `emu inputs status` prints."""
-    pct = round(100 * s.files_done / s.files_total) if s.files_total else 100
-    if pct == 100 and s.files_done < s.files_total:
+    # Percent of bytes in place (of files if all are empty), as in the
+    # fetch's live line; 100% only when every file is in place
+    if s.bytes_total:
+        pct = round(100 * s.bytes_done / s.bytes_total)
+    else:
+        pct = round(100 * s.files_done / s.files_total) if s.files_total else 100
+    if pct >= 100 and s.files_done < s.files_total:
         pct = 99
     remaining_files = s.files_total - s.files_done
     remaining_bytes = max(s.bytes_total - s.bytes_done, 0)
@@ -94,8 +99,8 @@ def format_status(s, description="the selected files"):
     still = "still to check" if s.running and mode == "verify" else "still to fetch"
     lines = [
         f"Status of {description}:",
-        f"  {s.files_done:,}/{s.files_total:,} files ({pct}%) in place, "
-        f"{s.bytes_done / GB:,.1f}/{s.bytes_total / GB:,.1f} GB",
+        f"  {s.bytes_done / GB:,.1f}/{s.bytes_total / GB:,.1f} GB ({pct}%) in place, "
+        f"{s.files_done:,}/{s.files_total:,} files",
         f"  {remaining_files:,} files ({remaining_bytes / GB:,.1f} GB) {still}",
     ]
 
