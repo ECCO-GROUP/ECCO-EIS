@@ -116,3 +116,77 @@ def test_not_a_terminal_still_requires_the_options(monkeypatch, capsys):
     assert "--tools" in capsys.readouterr().err
     with pytest.raises(SystemExit):
         cli.main(["inputs", "fetch", "--all"])
+
+
+# ---- offering to save typed credentials in ~/.emu_cred ----
+
+@pytest.fixture
+def typed(remote, monkeypatch):
+    """No credentials in options, environment or file: they are typed."""
+    monkeypatch.delenv("EMU_EARTHDATA_USER", raising=False)
+    monkeypatch.delenv("EMU_WEBDAV_PASSWORD", raising=False)
+    monkeypatch.setattr(cli, "_can_prompt", lambda: True)
+    return remote
+
+
+def test_typed_credentials_are_saved_on_yes(typed, tmp_path, answers, private_home, capsys):
+    root = tmp_path / "inputs"
+    state = answers(str(root), "1", typed.username, typed.password, "", "")
+    assert cli.main(["inputs", "fetch"]) == 0
+    assert state["prompts"][-1].startswith("Save these credentials in")
+    path = private_home / ".emu_cred"
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert cli.read_cred_file(str(path)) == {"EMU_EARTHDATA_USER": typed.username,
+                                            "EMU_WEBDAV_PASSWORD": typed.password}
+    assert "Saved in" in capsys.readouterr().out
+    # The next guided run asks for no credentials and offers nothing
+    before = len(state["prompts"])
+    answers(str(tmp_path / "inputs2"), "1", "")
+    assert cli.main(["inputs", "fetch"]) == 0
+    later = state["prompts"][before:]
+    assert len(later) == 3 and not any("Earthdata" in p or "Save these" in p for p in later)
+
+
+def test_typed_credentials_not_saved_on_no(typed, tmp_path, answers, private_home):
+    answers(str(tmp_path / "inputs"), "1", typed.username, typed.password, "", "n")
+    assert cli.main(["inputs", "fetch"]) == 0
+    assert not (private_home / ".emu_cred").exists()
+
+
+def test_rejected_credentials_are_not_offered(typed, tmp_path, answers, private_home):
+    state = answers(str(tmp_path / "inputs"), "1", typed.username, "wrong", "")
+    assert cli.main(["inputs", "fetch"]) == 2
+    assert not any("Save these" in p for p in state["prompts"])
+    assert not (private_home / ".emu_cred").exists()
+
+
+def test_no_offer_when_credentials_were_not_typed(remote, tmp_path, answers, private_home):
+    state = answers(str(tmp_path / "inputs"), "1", "")
+    assert cli.main(["inputs", "fetch"] + _creds(remote)) == 0
+    assert not any("Save these" in p for p in state["prompts"])
+    assert not (private_home / ".emu_cred").exists()
+
+
+def test_existing_file_is_never_replaced(typed, tmp_path, answers, private_home):
+    # The file has only the username: the password is typed, but the file stays as it was
+    path = private_home / ".emu_cred"
+    path.write_text(f"setenv EMU_EARTHDATA_USER {typed.username}\n")
+    path.chmod(0o600)
+    state = answers(str(tmp_path / "inputs"), "1", typed.password, "")
+    assert cli.main(["inputs", "fetch"]) == 0
+    assert not any("Save these" in p for p in state["prompts"])
+    assert path.read_text() == f"setenv EMU_EARTHDATA_USER {typed.username}\n"
+
+
+def test_not_guided_never_offers(typed, tmp_path, monkeypatch, private_home):
+    answers_ = iter([typed.username, typed.password])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(answers_))
+    assert cli.main(["inputs", "fetch", "--dir", str(tmp_path / "in"), "--all"]) == 0
+    assert not (private_home / ".emu_cred").exists()
+
+
+def test_saved_values_with_odd_characters_read_back(private_home):
+    path = private_home / ".emu_cred"
+    cli.save_cred_file(str(path), ("me", "pa ss'w\"rd$1"))
+    assert cli.read_cred_file(str(path)) == {"EMU_EARTHDATA_USER": "me",
+                                            "EMU_WEBDAV_PASSWORD": "pa ss'w\"rd$1"}

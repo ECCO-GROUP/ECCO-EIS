@@ -256,6 +256,9 @@ def get_credentials(args):
         raise CredentialsError(
             "No terminal to prompt for credentials; please give " + " and ".join(needed)
             + f", or put {' and '.join(lines)} in ~/{CRED_FILE} (mode 600).")
+    # Ask for what is still missing; note that it was typed, so guided
+    # mode can offer to save it
+    args.typed_credentials = not user or not password
     try:
         if not user:
             user = input("Earthdata username: ").strip()
@@ -264,6 +267,38 @@ def get_credentials(args):
     except EOFError:
         raise CredentialsError("No credentials entered (end of input).")
     return user, password
+
+
+def save_cred_file(path, auth):
+    """Write a new ~/.emu_cred (mode 600) holding auth as tcsh setenv
+    lines, the format read_cred_file reads. Never replaces a file.
+    """
+    text = ("# ECCO Drive credentials for EMU (Earthdata username, WebDAV password)\n"
+            f"setenv {ENV_USER} {shlex.quote(auth[0])}\n"
+            f"setenv {ENV_PASSWORD} {shlex.quote(auth[1])}\n")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    os.chmod(path, 0o600)
+
+
+def offer_to_save_credentials(auth):
+    """Guided mode, after typed credentials passed the check: offer once
+    to save them in ~/.emu_cred if there is no such file yet.
+    """
+    path = cred_file_path()
+    if os.path.exists(path):
+        return
+    answer = input(f"Save these credentials in {path} (readable only by you) so you aren't "
+                   "asked again? [Y/n] > ").strip().lower()
+    if answer not in ("", "y", "yes"):
+        return
+    try:
+        save_cred_file(path, auth)
+    except OSError as error:
+        print(f"emu: could not write {path}: {error.strerror}; continuing without it.")
+        return
+    print(f"Saved in {path}. Later downloads and batch jobs use it without asking.")
 
 TOOL_MENU = [
     ("samp", "Sampling"),
@@ -615,6 +650,8 @@ def run_fetch(args):
     if problem:
         print(f"emu: {problem}", file=sys.stderr)
         return EXIT_USAGE
+    if guided and getattr(args, "typed_credentials", False):
+        offer_to_save_credentials(auth)
     if where == "session":
         return run_in_session(args, selected, root, auth)
     if guided:

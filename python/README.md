@@ -72,6 +72,10 @@ readable only by you (`emu` refuses it otherwise):
     setenv EMU_WEBDAV_PASSWORD <ECCO Drive WebDAV password>
 
 (or `export EMU_EARTHDATA_USER=...` lines), then `chmod 600 ~/.emu_cred`.
+You don't have to write it by hand: when you type the credentials in
+guided mode and ECCO Drive accepts them, `emu` offers to save them there
+(only if you have no `~/.emu_cred` yet; an existing file is never
+changed).
 The same file can be read by your shell with `source ~/.emu_cred` (tcsh).
 
 With no terminal (under `nohup`, in a batch job, or with input from a
