@@ -29,8 +29,10 @@ from emu.inputs.state import FetchState, LockHeldError
 from emu.inputs.status import collect_status, format_status
 from emu.inputs.tls import candidate_openers, cert_help, is_cert_error
 from emu.releases import ReleaseNotFoundError, load_release
-from emu.setup.install import run_setup
-from emu.setup.record import installed_version
+from emu.settings import SettingsError
+from emu.setup.guided import NotConfirmed, ask_setup
+from emu.setup.install import SetupError, run_setup
+from emu.setup.record import VersionError, installed_version
 
 EXIT_USAGE = 2
 
@@ -617,6 +619,19 @@ def main(argv=None):
         parser.print_help()
         return EXIT_OK
     if args.command == "setup":
+        # In a terminal (and without --yes), ask for what the options didn't give
+        if not args.yes and _interactive():
+            try:
+                ask_setup(args)
+            except NotConfirmed:
+                print("Not installed.")
+                return EXIT_OK
+            except (SetupError, SettingsError, VersionError) as error:
+                print(f"emu setup: {error}", file=sys.stderr)
+                return EXIT_USAGE
+            except (EOFError, KeyboardInterrupt):
+                print("\nemu setup: stopped; nothing was installed.", file=sys.stderr)
+                return EXIT_USAGE
         return run_setup(args)
     if args.inputs_command == "fetch":
         try:

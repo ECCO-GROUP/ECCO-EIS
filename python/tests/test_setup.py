@@ -13,7 +13,7 @@ import sys
 import pytest
 
 from emu import cli
-from emu.setup import install
+from emu.setup import checks, guided, install
 from emu.setup.install import SetupError
 
 PYTHON = sys.executable
@@ -283,3 +283,192 @@ def test_default_python_is_not_a_virtual_environment(monkeypatch, tmp_path):
     assert install.default_python() == str(exe)
     monkeypatch.setattr(sys, "prefix", str(base))
     assert install.default_python() == sys.executable
+
+
+# ---- guided questions ----
+
+@pytest.fixture
+def ask(monkeypatch):
+    """Scripted answers for input(), as at a terminal; records the prompts."""
+    state = {"queue": [], "prompts": []}
+
+    def fake_input(prompt=""):
+        state["prompts"].append(prompt)
+        if not state["queue"]:
+            pytest.fail(f"unexpected prompt: {prompt!r}")
+        return state["queue"].pop(0)
+    monkeypatch.setattr("builtins.input", fake_input)
+    monkeypatch.setattr(cli, "_interactive", lambda: True)
+    monkeypatch.setattr(guided, "detect_batch", lambda: "none")
+    monkeypatch.setattr(guided, "detect_front_end", lambda: None)
+
+    def give(*answers):
+        state["queue"].extend(answers)
+        return state
+    return give
+
+
+def _guided(source, *extra):
+    return cli.main(["setup", "--source", str(source), "--python", PYTHON] + list(extra))
+
+
+def test_guided_questions_in_order(source_repo, paths, ask, capsys):
+    prefix, inputs_root = paths
+    state = ask(str(prefix), str(inputs_root), "1",                 # prefix, inputs, PBS
+                "-l select=1:ncpus=40:model=sky_ele", "#PBS -q long", "",
+                "", "pfe", "")                                      # walltime, front end, go
+    assert _guided(source_repo) == 0
+    prompts = state["prompts"]
+    assert prompts[0].startswith("Install directory") and f"[{source_repo.parent / 'emu'}]" in prompts[0]
+    assert prompts[1].startswith("Directory for input files")
+    assert prompts[2].startswith("Choice [2]")                      # detected: no qsub
+    assert prompts[3].startswith("#PBS line")
+    assert prompts[6].startswith("Default walltime") and "[24:00:00]" in prompts[6]
+    assert prompts[7].startswith("Front-end host")
+    assert prompts[8].startswith("Install now?")
+    out = capsys.readouterr().out
+    assert (f"emu setup --source {source_repo} --prefix {prefix} --inputs-root {inputs_root}"
+            in out)
+    assert "--pbs-directive '-q long'" in out and "--front-end pfe --yes" in out
+    site = json.loads((prefix / "site.json").read_text())
+    assert site["batch"] == {"system": "pbs", "walltime": "24:00:00", "front_end": "pfe",
+                             "directives": ["-l select=1:ncpus=40:model=sky_ele", "-q long"]}
+
+
+def test_guided_no_batch_asks_no_pbs_questions(source_repo, paths, ask):
+    prefix, inputs_root = paths
+    state = ask(str(prefix), str(inputs_root), "", "")  # Enter: none (detected), install
+    assert _guided(source_repo) == 0
+    assert len(state["prompts"]) == 4
+    assert json.loads((prefix / "site.json").read_text())["batch"] == {"system": "none"}
+
+
+def test_guided_options_given_are_not_asked(source_repo, paths, ask):
+    prefix, inputs_root = paths
+    state = ask("")  # only the confirmation
+    assert _guided(source_repo, "--prefix", str(prefix), "--inputs-root", str(inputs_root),
+                   "--batch", "none") == 0
+    assert [p[:11] for p in state["prompts"]] == ["Install now"]
+
+
+def test_guided_declined_installs_nothing(source_repo, paths, ask, capsys):
+    prefix, inputs_root = paths
+    ask(str(prefix), str(inputs_root), "", "n")
+    assert _guided(source_repo) == 0
+    assert "Not installed." in capsys.readouterr().out
+    assert not prefix.exists() and not inputs_root.exists()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write anywhere")
+def test_guided_unwritable_prefix_is_asked_again(source_repo, paths, ask, tmp_path, capsys):
+    prefix, inputs_root = paths
+    ro = tmp_path / "ro"
+    ro.mkdir(mode=0o555)
+    try:
+        ask(str(ro / "emu"), str(prefix), str(inputs_root), "", "")
+        assert _guided(source_repo) == 0
+        assert "Can't write to" in capsys.readouterr().out
+        assert (prefix / "bin" / "emu").exists()
+    finally:
+        ro.chmod(0o755)
+
+
+def test_guided_non_empty_prefix_is_asked_again(source_repo, paths, ask, tmp_path, capsys):
+    prefix, inputs_root = paths
+    busy = tmp_path / "busy"
+    busy.mkdir()
+    (busy / "something").write_text("x")
+    ask(str(busy), str(prefix), str(inputs_root), "", "")
+    assert _guided(source_repo) == 0
+    assert "is not empty and is not an EMU install" in capsys.readouterr().out
+
+
+def test_guided_low_space_keep_or_another(source_repo, paths, ask, tmp_path, monkeypatch, capsys):
+    prefix, inputs_root = paths
+    small = tmp_path / "small"
+
+    def space(path, needed_bytes, needed_files, **kw):
+        if str(path).startswith(str(small)):
+            return checks.CheckResult(checks.PROBLEM, "Not enough space (test)")
+        return checks.CheckResult(checks.OK, "Enough space (test)")
+    monkeypatch.setattr(checks, "check_space", space)
+    # Low space: 1) another directory; then the second one is fine
+    ask(str(prefix), str(small), "1", str(inputs_root), "", "")
+    assert _guided(source_repo) == 0
+    assert json.loads((prefix / "site.json").read_text())["inputs_root"] == str(inputs_root)
+    assert "Not enough space (test)" in capsys.readouterr().out
+
+
+def test_guided_low_space_kept(source_repo, paths, ask, tmp_path, monkeypatch):
+    prefix, _ = paths
+    small = tmp_path / "small"
+    monkeypatch.setattr(checks, "check_space", lambda *a, **k: checks.CheckResult(
+        checks.WARNING, "Little room (test)"))
+    ask(str(prefix), str(small), "2", "", "")
+    assert _guided(source_repo) == 0
+    assert json.loads((prefix / "site.json").read_text())["inputs_root"] == str(small)
+
+
+def test_guided_update_keeps_the_settings(source_repo, paths, ask, capsys):
+    prefix, inputs_root = paths
+    assert _setup(source_repo, prefix, inputs_root, "--batch", "pbs",
+                  "--pbs-directive", "-q long", "--walltime", "24:00:00") == 0
+    capsys.readouterr()
+    state = ask(str(prefix), "", "")  # prefix, keep settings, update
+    assert _guided(source_repo) == 0
+    out = capsys.readouterr().out
+    assert "is an EMU install: it will be updated" in out and "#PBS -q long" in out
+    assert state["prompts"][1].startswith("Keep these settings?")
+    assert state["prompts"][2].startswith("Update now?")
+    assert [r[1] for r in _records(prefix)] == ["install", "update"]
+    assert json.loads((prefix / "site.json").read_text())["batch"]["directives"] == ["-q long"]
+
+
+def test_guided_update_change_a_setting(source_repo, paths, ask, capsys):
+    prefix, inputs_root = paths
+    assert _setup(source_repo, prefix, inputs_root, "--batch", "pbs",
+                  "--pbs-directive", "-q long", "--walltime", "24:00:00") == 0
+    capsys.readouterr()
+    # Change: inputs root kept (Enter), PBS kept (Enter), lines kept (Enter),
+    # walltime 48:00:00, no front end, update
+    ask(str(prefix), "n", "", "", "", "48:00:00", "", "")
+    assert _guided(source_repo) == 0
+    site = json.loads((prefix / "site.json").read_text())
+    assert site["batch"]["walltime"] == "48:00:00" and site["batch"]["directives"] == ["-q long"]
+    assert site["inputs_root"] == str(inputs_root)
+    assert "batch.walltime: 24:00:00 -> 48:00:00" in capsys.readouterr().out
+
+
+def test_guided_bad_walltime_is_asked_again(source_repo, paths, ask, capsys):
+    prefix, inputs_root = paths
+    ask(str(prefix), str(inputs_root), "1", "", "24h", "12:00:00", "", "")
+    assert _guided(source_repo) == 0
+    assert "Please give hours:minutes:seconds" in capsys.readouterr().out
+    assert json.loads((prefix / "site.json").read_text())["batch"]["walltime"] == "12:00:00"
+
+
+def test_guided_dirty_checkout_stops_before_questions(source_repo, ask, capsys):
+    (source_repo / "README.md").write_text("edited\n")
+    state = ask()
+    assert _guided(source_repo) == 2
+    assert state["prompts"] == [] and "uncommitted changes" in capsys.readouterr().err
+
+
+def test_guided_end_of_input_installs_nothing(source_repo, paths, monkeypatch, capsys):
+    prefix, _ = paths
+    monkeypatch.setattr(cli, "_interactive", lambda: True)
+
+    def eof(prompt=""):
+        raise EOFError
+    monkeypatch.setattr("builtins.input", eof)
+    assert _guided(source_repo) == 2
+    assert "nothing was installed" in capsys.readouterr().err and not prefix.exists()
+
+
+def test_detect_front_end(tmp_path):
+    rc = tmp_path / "ballastrc"
+    rc.write_text("data_host pbspl1\nhosts_pfe pfe20 pfe21\n")
+    assert guided.detect_front_end(str(rc)) == "pfe"
+    rc.write_text("data_host x\n")
+    assert guided.detect_front_end(str(rc)) is None
+    assert guided.detect_front_end(str(tmp_path / "none")) is None
