@@ -1,0 +1,285 @@
+"""Tests for `emu setup` with options (emu.setup.install), installing
+from a small temporary git repo (the source_repo fixture) so the
+installed code is the code under test.
+"""
+
+import hashlib
+import json
+import os
+import stat
+import subprocess
+import sys
+
+import pytest
+
+from emu import cli
+from emu.setup import install
+from emu.setup.install import SetupError
+
+PYTHON = sys.executable
+
+
+def _setup(source, prefix, inputs_root, *extra):
+    """Run `emu setup --yes` with the given options; return the exit code."""
+    return cli.main(["setup", "--yes", "--source", str(source), "--prefix", str(prefix),
+                     "--inputs-root", str(inputs_root), "--python", PYTHON] + list(extra))
+
+
+def _clean_env(**extra):
+    """A minimal environment, as another user's login shell would give."""
+    env = {"PATH": "/usr/bin:/bin", "LANG": "C"}
+    env.update(extra)
+    return env
+
+
+def _run_emu(prefix, *args, cwd=None, env=None):
+    return subprocess.run([str(prefix / "bin" / "emu")] + list(args), capture_output=True,
+                          text=True, cwd=cwd, env=env or _clean_env())
+
+
+def _records(prefix):
+    return [line.split("\t") for line in (prefix / "install_record.txt").read_text().splitlines()]
+
+
+@pytest.fixture
+def paths(tmp_path):
+    return tmp_path / "emu", tmp_path / "inputs"
+
+
+# ---- fresh install ----
+
+def test_fresh_install_layout(source_repo, paths, capsys):
+    prefix, inputs_root = paths
+    assert _setup(source_repo, prefix, inputs_root, "--batch", "none") == 0
+    assert (prefix / "bin" / "emu").is_file()
+    assert os.access(prefix / "bin" / "emu", os.X_OK)
+    assert (prefix / "ECCO-EIS" / "python" / "emu" / "cli.py").is_file()
+    assert (prefix / "ECCO-EIS" / "VERSION").read_text().strip() == "v0.0-test"
+    # Precompiled, so other users never need to write __pycache__
+    assert list((prefix / "ECCO-EIS" / "python" / "emu").glob("__pycache__/cli.*.pyc"))
+    site = json.loads((prefix / "site.json").read_text())
+    assert site["inputs_root"] == str(inputs_root) and site["python"] == PYTHON
+    assert site["batch"] == {"system": "none"}
+    (record,) = _records(prefix)
+    assert record[1] == "install" and "version=v0.0-test" in record
+    assert f"prefix={prefix}" in record and f"source={source_repo}" in record
+    assert "release=v4r4-llc90-flux" in record
+    out = capsys.readouterr().out
+    assert f"export PATH={prefix}/bin:$PATH" in out or f"{prefix}/bin" in out
+
+
+def test_install_is_readable_by_all(source_repo, paths):
+    prefix, inputs_root = paths
+    old = os.umask(0o077)
+    try:
+        assert _setup(source_repo, prefix, inputs_root, "--batch", "none") == 0
+    finally:
+        os.umask(old)
+    for path in [prefix, *prefix.rglob("*")]:
+        mode = path.stat().st_mode
+        assert mode & stat.S_IROTH, path
+        if path.is_dir() or os.access(path, os.X_OK):
+            assert mode & stat.S_IXOTH, path
+    assert inputs_root.stat().st_mode & 0o005 == 0o005
+
+
+def test_pbs_site_settings(source_repo, paths):
+    prefix, inputs_root = paths
+    assert _setup(source_repo, prefix, inputs_root, "--batch", "pbs",
+                  "--pbs-directive", "-l select=1:ncpus=40:model=sky_ele",
+                  "--pbs-directive", "-q long", "--walltime", "24:00:00",
+                  "--front-end", "pfe") == 0
+    assert json.loads((prefix / "site.json").read_text())["batch"] == {
+        "system": "pbs", "directives": ["-l select=1:ncpus=40:model=sky_ele", "-q long"],
+        "walltime": "24:00:00", "front_end": "pfe"}
+
+
+def test_installed_emu_runs_with_a_clean_environment(source_repo, paths, tmp_path):
+    prefix, inputs_root = paths
+    assert _setup(source_repo, prefix, inputs_root, "--batch", "none") == 0
+    # From a directory holding an emu/ folder (as the ECCO-EIS root does)
+    # and with an `emu` package in the user's site-packages: neither may
+    # shadow the installed package
+    decoy = tmp_path / "decoy"
+    (decoy / "emu").mkdir(parents=True)
+    (decoy / "emu" / "__init__.py").write_text("raise SystemExit('wrong emu')\n")
+    user_base = tmp_path / "userbase"
+    site_dir = user_base / "lib" / f"python{sys.version_info[0]}.{sys.version_info[1]}" / \
+        "site-packages" / "emu"
+    site_dir.mkdir(parents=True)
+    (site_dir / "__init__.py").write_text("raise SystemExit('wrong emu')\n")
+    result = _run_emu(prefix, "--version", cwd=decoy,
+                      env=_clean_env(PYTHONUSERBASE=str(user_base), PYTHONPATH=str(decoy)))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == f"emu 0.1.0 (EMU v0.0-test, installed in {prefix})"
+
+
+def test_installed_fetch_uses_the_install(source_repo, paths, drive_server, tmp_path):
+    # The installed bin/emu (a subprocess) downloads from the fake server
+    # through a test release written into the installed copy, with HOME
+    # an empty read-only directory, and reads the inventory from the
+    # install, not from the checkout it was installed from
+    prefix, inputs_root = paths
+    assert _setup(source_repo, prefix, inputs_root, "--batch", "none") == 0
+    content = b"abc"
+    drive_server.add_file("remote/emu_ref/a.data", content)
+    releases = prefix / "ECCO-EIS" / "python" / "emu" / "releases" / "test-release"
+    releases.mkdir()
+    releases.chmod(0o755)
+    (releases / "release.json").write_text(json.dumps({
+        "name": "test-release", "base_url": drive_server.base_url,
+        "inventory_path": "emu/misc_build_inventory.emu_input_dir.txt",
+        "path_map": {"emu_ref": "remote/emu_ref"}, "always_group": [],
+        "tool_groups": {"samp": ["emu_ref"]}}))
+    (source_repo / "emu" / "misc_build_inventory.emu_input_dir.txt").write_text("garbage\n")
+    home = tmp_path / "home"
+    home.mkdir(mode=0o555)
+    env = _clean_env(HOME=str(home), EMU_EARTHDATA_USER=drive_server.username,
+                     EMU_WEBDAV_PASSWORD=drive_server.password)
+    target = inputs_root / "test-release"
+    result = _run_emu(prefix, "inputs", "fetch", "--release", "test-release",
+                      "--dir", str(target), "--all", env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (target / "emu_ref" / "a.data").read_bytes() == content
+    assert hashlib.md5(content).hexdigest() == "900150983cd24fb0d6963f7d28e17f72"
+    assert list(home.iterdir()) == []
+
+
+# ---- update ----
+
+def test_update_keeps_site_settings_and_appends_a_record(source_repo, paths, capsys):
+    prefix, inputs_root = paths
+    assert _setup(source_repo, prefix, inputs_root, "--batch", "pbs",
+                  "--pbs-directive", "-q long", "--walltime", "24:00:00") == 0
+    (source_repo / "README.md").write_text("second\n")
+    subprocess.run(["git", "-C", str(source_repo), "commit", "-qam", "second"], check=True,
+                   env=dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@x",
+                            GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@x"))
+    capsys.readouterr()
+    # Only the source and prefix: everything else comes from site.json
+    assert cli.main(["setup", "--yes", "--source", str(source_repo),
+                     "--prefix", str(prefix)]) == 0
+    site = json.loads((prefix / "site.json").read_text())
+    assert site["batch"]["directives"] == ["-q long"]
+    first, second = _records(prefix)
+    assert first[1] == "install" and second[1] == "update"
+    assert any(f.startswith("version=v0.0-test-1-g") for f in second)
+    assert (prefix / "ECCO-EIS" / "README.md").read_text() == "second\n"
+    assert not (prefix / "ECCO-EIS.new").exists() and not (prefix / "ECCO-EIS.old").exists()
+    assert "Keeping the site settings" in capsys.readouterr().out
+
+
+def test_update_options_override_and_are_shown(source_repo, paths, capsys):
+    prefix, inputs_root = paths
+    assert _setup(source_repo, prefix, inputs_root, "--batch", "pbs", "--walltime", "24:00:00") == 0
+    capsys.readouterr()
+    assert cli.main(["setup", "--yes", "--source", str(source_repo), "--prefix", str(prefix),
+                     "--walltime", "48:00:00"]) == 0
+    assert json.loads((prefix / "site.json").read_text())["batch"]["walltime"] == "48:00:00"
+    assert "batch.walltime: 24:00:00 -> 48:00:00" in capsys.readouterr().out
+
+
+def test_failed_unpack_leaves_the_install_working(source_repo, paths, monkeypatch):
+    prefix, inputs_root = paths
+    assert _setup(source_repo, prefix, inputs_root, "--batch", "none") == 0
+
+    def broken(source, destination):
+        os.makedirs(destination)
+        raise SetupError("unpack failed (test)")
+    monkeypatch.setattr(install, "unpack_source", broken)
+    assert cli.main(["setup", "--yes", "--source", str(source_repo),
+                     "--prefix", str(prefix)]) == 2
+    assert not (prefix / "ECCO-EIS.new").exists()
+    assert (prefix / "ECCO-EIS" / "VERSION").read_text().strip() == "v0.0-test"
+    assert len(_records(prefix)) == 1
+    assert _run_emu(prefix, "--version").returncode == 0
+
+
+# ---- refusals ----
+
+def test_dirty_checkout_is_refused(source_repo, paths, capsys):
+    prefix, inputs_root = paths
+    (source_repo / "README.md").write_text("edited\n")
+    assert _setup(source_repo, prefix, inputs_root, "--batch", "none") == 2
+    err = capsys.readouterr().err
+    assert "uncommitted changes" in err and "README.md" in err and "--allow-dirty" in err
+    assert not prefix.exists()
+
+
+def test_allow_dirty_installs_and_records_it(source_repo, paths):
+    prefix, inputs_root = paths
+    (source_repo / "README.md").write_text("edited\n")
+    assert _setup(source_repo, prefix, inputs_root, "--batch", "none", "--allow-dirty") == 0
+    assert (prefix / "ECCO-EIS" / "VERSION").read_text().strip() == "v0.0-test-dirty"
+    assert "version=v0.0-test-dirty" in _records(prefix)[0]
+    # The archive holds the last commit, not the uncommitted edit
+    assert (prefix / "ECCO-EIS" / "README.md").read_text() == "test source\n"
+
+
+def test_yes_with_a_missing_answer_exits_2(source_repo, tmp_path, capsys):
+    assert cli.main(["setup", "--yes", "--source", str(source_repo),
+                     "--prefix", str(tmp_path / "emu")]) == 2
+    assert "--inputs-root" in capsys.readouterr().err
+    assert not (tmp_path / "emu").exists()
+
+
+def test_unwritable_prefix_is_refused(source_repo, tmp_path, capsys):
+    if os.geteuid() == 0:
+        pytest.skip("root can write anywhere")
+    ro = tmp_path / "ro"
+    ro.mkdir(mode=0o555)
+    assert _setup(source_repo, ro / "emu", tmp_path / "inputs", "--batch", "none") == 2
+    assert "Can't write to" in capsys.readouterr().err
+
+
+def test_bad_site_settings_are_refused_before_installing(source_repo, paths, capsys):
+    prefix, inputs_root = paths
+    assert _setup(source_repo, prefix, inputs_root, "--batch", "pbs", "--walltime", "24h") == 2
+    assert "batch.walltime" in capsys.readouterr().err
+    assert not prefix.exists()
+
+
+def test_not_a_git_checkout(paths, tmp_path, capsys):
+    prefix, inputs_root = paths
+    assert _setup(tmp_path, prefix, inputs_root, "--batch", "none") == 2
+    assert "not a git checkout" in capsys.readouterr().err
+
+
+# ---- the inputs root ----
+
+def test_existing_inputs_are_never_changed(source_repo, paths):
+    prefix, inputs_root = paths
+    inputs_root.mkdir()
+    existing = inputs_root / "v4r4-llc90-flux" / "emu_ref"
+    existing.mkdir(parents=True)
+    data = existing / "XC.data"
+    data.write_text("x")
+    data.chmod(0o600)
+    existing.chmod(0o700)
+    before = (data.stat().st_mode, data.stat().st_mtime_ns, existing.stat().st_mode)
+    assert _setup(source_repo, prefix, inputs_root, "--batch", "none") == 0
+    assert (data.stat().st_mode, data.stat().st_mtime_ns, existing.stat().st_mode) == before
+
+
+def test_parents_closed_to_others_are_listed(source_repo, tmp_path, capsys):
+    closed = tmp_path / "closed"
+    closed.mkdir(mode=0o700)
+    try:
+        assert _setup(source_repo, closed / "emu", closed / "inputs", "--batch", "none") == 0
+        out = capsys.readouterr().out
+        assert f"chmod o+x {closed}" in out
+    finally:
+        closed.chmod(0o755)
+
+
+def test_default_python_is_not_a_virtual_environment(monkeypatch, tmp_path):
+    base = tmp_path / "base"
+    (base / "bin").mkdir(parents=True)
+    exe = base / "bin" / f"python{sys.version_info[0]}.{sys.version_info[1]}"
+    exe.write_text("#!/bin/sh\n")
+    exe.chmod(0o755)
+    monkeypatch.setattr(sys, "prefix", str(tmp_path / "venv"))
+    monkeypatch.setattr(sys, "base_prefix", str(base))
+    assert install.default_python() == str(exe)
+    monkeypatch.setattr(sys, "prefix", str(base))
+    assert install.default_python() == sys.executable

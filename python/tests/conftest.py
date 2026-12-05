@@ -10,6 +10,7 @@ tests use it so they never touch the real ecco.jpl.nasa.gov server.
 import base64
 import http.server
 import os
+import shutil
 import socketserver
 import ssl
 import subprocess
@@ -331,3 +332,31 @@ def https_drive_server(tmp_path, self_signed_cert):
     server.start(certfile=str(self_signed_cert))
     yield server
     server.stop()
+
+
+def _git(repo, *args):
+    subprocess.run(["git", "-C", str(repo)] + list(args), check=True, capture_output=True,
+                   env=dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@x",
+                            GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@x"))
+
+
+@pytest.fixture
+def source_repo(tmp_path):
+    """A small ECCO-EIS-like git repo to install from: a copy of the
+    working tree's python/emu (the code under test, committed or not),
+    a tiny inventory at the path release.json names, and an emu/ folder
+    as in ECCO-EIS. Committed and tagged v0.0-test.
+    """
+    repo = tmp_path / "ECCO-EIS"
+    package = os.path.join(os.path.dirname(__file__), "..", "emu")
+    shutil.copytree(package, repo / "python" / "emu",
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    (repo / "emu").mkdir()
+    (repo / "emu" / "misc_build_inventory.emu_input_dir.txt").write_text(
+        "F|3|900150983cd24fb0d6963f7d28e17f72|./emu_ref/a.data\n")
+    (repo / "README.md").write_text("test source\n")
+    _git(repo, "init", "-q")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "test source")
+    _git(repo, "tag", "v0.0-test")
+    return repo

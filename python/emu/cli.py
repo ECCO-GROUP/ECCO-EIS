@@ -29,6 +29,7 @@ from emu.inputs.state import FetchState, LockHeldError
 from emu.inputs.status import collect_status, format_status
 from emu.inputs.tls import candidate_openers, cert_help, is_cert_error
 from emu.releases import ReleaseNotFoundError, load_release
+from emu.setup.install import run_setup
 from emu.setup.record import installed_version
 
 EXIT_USAGE = 2
@@ -146,6 +147,30 @@ def build_parser(guided=False):
                           help="count only these tools' files (default: all files)")
     status_p.add_argument("--release", default="v4r4-llc90-flux",
                           help="ECCO release (default: %(default)s)")
+
+    # `emu setup`
+    setup_p = subparsers.add_parser(
+        "setup", help="install EMU for every user of this system, or update an install",
+        description="Install EMU from this ECCO-EIS checkout into a directory every user "
+                    "can run it from, or update an existing install.")
+    setup_p.add_argument("--source", default=str(REPO_ROOT),
+                         help="ECCO-EIS git checkout to install (default: %(default)s)")
+    setup_p.add_argument("--prefix", help="install directory (an existing install is updated)")
+    setup_p.add_argument("--inputs-root",
+                         help="directory for input files; each release gets a subdirectory")
+    setup_p.add_argument("--python", help="python3 (3.9+) for the install "
+                                          "(default: the one running this)")
+    setup_p.add_argument("--batch", choices=["pbs", "none"], help="batch system (default: none)")
+    setup_p.add_argument("--pbs-directive", action="append", metavar="LINE",
+                         help="a #PBS line for every user's jobs, e.g. '-q long' (repeatable)")
+    setup_p.add_argument("--walltime", metavar="HH:MM:SS", help="default batch job walltime")
+    setup_p.add_argument("--front-end", metavar="HOST",
+                         help="host batch jobs reach the internet through, e.g. pfe "
+                              "('none' to remove)")
+    setup_p.add_argument("--allow-dirty", action="store_true",
+                         help="install the last commit even if the checkout has uncommitted "
+                              "changes")
+    setup_p.add_argument("--yes", action="store_true", help="ask no questions")
 
     parser._inputs_parser = inputs
     return parser
@@ -591,6 +616,8 @@ def main(argv=None):
     if args.command is None:
         parser.print_help()
         return EXIT_OK
+    if args.command == "setup":
+        return run_setup(args)
     if args.inputs_command == "fetch":
         try:
             return run_fetch(args)

@@ -81,8 +81,13 @@ def load_site(environ=None):
     if not os.path.exists(path):
         raise SettingsError(f"EMU_HOME is {home}, but it has no {SITE_FILE} ({path}); "
                             "run `emu setup` there")
-    data = _read_json_object(path)
+    return parse_site(_read_json_object(path), path)
 
+
+def parse_site(data, path):
+    """Check site settings (a dict, as in site.json) and return a Site;
+    a SettingsError names path and the key at fault.
+    """
     def bad(key, what):
         return SettingsError(f"{path}: {key} {what}")
 
