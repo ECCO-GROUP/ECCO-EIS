@@ -11,6 +11,8 @@ credential, connection or lock errors.
 import argparse
 import base64
 import os
+import shlex
+import shutil
 import sys
 import urllib.error
 import urllib.request
@@ -18,10 +20,12 @@ from pathlib import Path
 
 from emu import __version__
 from emu.inputs.fetch import (EXIT_FAILURES, EXIT_OK, FAILURES_FILE, POSTPROCESS_FAILED,
-                              POSTPROCESS_LOG, VERIFY_FAILURES_FILE, postprocess,
+                              POSTPROCESS_LOG, STATE_FILE, VERIFY_FAILURES_FILE, postprocess,
                               fetch, verify)
+from emu.inputs import session
+from emu.inputs.progress import PROGRESS_LOG
 from emu.inputs.manifest import UnknownToolError, parse_inventory, select_entries, to_url
-from emu.inputs.state import LockHeldError
+from emu.inputs.state import FetchState, LockHeldError
 from emu.inputs.status import collect_status, format_status
 from emu.inputs.tls import candidate_openers, cert_help, is_cert_error
 from emu.releases import ReleaseNotFoundError, load_release
@@ -211,7 +215,12 @@ def ask_tools(entries, release):
 
 def built_command(args):
     """The non-interactive command equivalent to the answers given."""
-    parts = ["emu", "inputs", "fetch", "--dir", args.dir]
+    return shlex.join(["emu"] + built_args(args))
+
+
+def built_args(args):
+    """The arguments (after `emu`) of that command, as a list."""
+    parts = ["inputs", "fetch", "--dir", args.dir]
     parts += ["--all"] if args.all else ["--tools", ",".join(args.tools)]
     defaults = build_parser(guided=True).parse_args(["inputs", "fetch"])
     for option in ["release", "jobs", "tries", "log_interval"]:
@@ -221,7 +230,101 @@ def built_command(args):
         parts.append("--verify-only")
     if args.no_postprocess:
         parts.append("--no-postprocess")
-    return " ".join(parts)
+    return parts
+
+
+def status_command(args, root):
+    """The `emu inputs status` command for this fetch's directory and selection."""
+    parts = ["emu", "inputs", "status", "--dir", root]
+    if not args.all:
+        parts += ["--tools", ",".join(args.tools)]
+    if args.release != build_parser(guided=True).parse_args(["inputs", "fetch"]).release:
+        parts += ["--release", args.release]
+    return shlex.join(parts)
+
+
+def ask_where_to_run(args, selected, root):
+    """Guided mode: say how long the download may take and ask where to
+    run it. Return "session" (a screen/tmux session), "here" (this
+    terminal) or None (don't start).
+    """
+    # Bytes still to fetch: the selection minus files already recorded
+    verified = FetchState(os.path.join(root, STATE_FILE)).load_verified()
+    remaining = sum(e.size for e in selected
+                    if (verified.get(e.path) or {}).get("md5") != e.md5)
+    seconds = session.estimate_seconds(remaining)
+    inside = session.current_session()
+    kind = session.available_kind()
+    print(f"Still to download: {remaining / 1e9:,.1f} GB, "
+          f"{session.format_duration(seconds)} at {session.ESTIMATE_RATE / 1e6:.0f} MB/s.")
+
+    # Already in a screen/tmux session, or a short download: just confirm
+    if inside or seconds < session.LONG_DOWNLOAD_SECONDS or kind is None:
+        if inside:
+            print(f"You are in a {inside} session: you can leave it running with "
+                  f"{session.KINDS[inside]['detach']} and log off.")
+        elif seconds >= session.LONG_DOWNLOAD_SECONDS:
+            # Long, and no screen/tmux here: point to nohup instead
+            log = os.path.join(root, "fetch.out")
+            print("In this terminal it stops if you log off or lose the connection, and "
+                  "neither screen nor tmux is installed here. To run it unattended, set "
+                  f"${ENV_USER} and ${ENV_PASSWORD}, then run\n"
+                  f"  nohup {built_command(args)} > {shlex.quote(log)} 2>&1 &")
+        answer = input("Start downloading now? [Y/n] > ").strip().lower()
+        return "here" if answer in ("", "y", "yes") else None
+
+    # A long download outside any session: recommend one
+    print(f"In this terminal it stops if you log off or lose the connection.\n"
+          f"  1) Start it in a {kind} session (recommended): you can log off and come back\n"
+          f"  2) Start it here, in this terminal\n"
+          f"  0) Don't start now")
+    while True:
+        answer = input("Choice [1] > ").strip()
+        if answer in ("", "1"):
+            return "session"
+        if answer == "2":
+            return "here"
+        if answer == "0":
+            return None
+        print("  Please enter 1, 2 or 0.")
+
+
+def run_in_session(args, selected, root, auth):
+    """Start the fetch in a new screen/tmux session attached to this
+    terminal; after the user detaches (or it ends), say how to come back.
+    """
+    kind = session.available_kind()
+    name = session.free_name(kind)
+    host = session.hostname()
+    lines = session.instructions(kind, name, host, status_command(args, root))
+
+    # The command the session runs: this same emu, with every answer as an option
+    package_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    command = [sys.executable, "-c",
+               f"import sys; sys.path.insert(0, {package_dir!r}); "
+               "from emu.cli import main; sys.exit(main())"] + built_args(args)
+    cred_dir = session.write_credentials(auth, ENV_USER, ENV_PASSWORD)
+    try:
+        script = session.inner_script(cred_dir, command, kind, lines, built_command(args))
+        session.log_start(root, kind, name, host, PROGRESS_LOG)
+        print(f"\nStarting the download in {kind} session {name} on {host}.")
+        for line in lines:
+            print(line)
+        detached = session.start(kind, name, script)
+    finally:
+        # The session deletes the credentials as it starts; make sure
+        # they're gone even if it never started
+        shutil.rmtree(cred_dir, ignore_errors=True)
+
+    # Back in this terminal: either detached (still running) or ended
+    if detached:
+        print(f"\nDetached. The download continues in {kind} session {name} on {host}.")
+        for line in lines[1:]:
+            print(line)
+    else:
+        print(f"\nThe {kind} session {name} has ended.")
+        print(format_status(collect_status(selected, root)))
+    return EXIT_OK
 
 
 def check_credentials(release, auth, opener, raise_cert_errors=False):
@@ -387,18 +490,23 @@ def run_fetch(args):
         print(f"\nemu: {error}", file=sys.stderr)
         return EXIT_USAGE
 
+    root = os.path.abspath(args.dir)
+    where = "here"
     if guided:
         print(f"\nThis is the same as running:\n  {built_command(args)}\n"
-              "(Use that command to rerun, or under nohup/screen.)\n")
-        if input("Start downloading now? [Y/n] > ").strip().lower() not in ("", "y", "yes"):
+              "(Use that command to rerun.)\n")
+        where = ask_where_to_run(args, selected, root)
+        if where is None:
             print("Not started.")
             return EXIT_OK
     opener, problem = connect(release, auth)
     if problem:
         print(f"emu: {problem}", file=sys.stderr)
         return EXIT_USAGE
-
-    root = os.path.abspath(args.dir)
+    if where == "session":
+        return run_in_session(args, selected, root, auth)
+    if guided:
+        print(f"To check progress from another terminal:  {status_command(args, root)}")
     print(f"Fetching {len(selected):,} files ({sum(e.size for e in selected) / 1e9:.1f} GB) "
           f"of release {release.name} into {root}")
     try:

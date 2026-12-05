@@ -105,9 +105,56 @@ adds to the download:
       0) all tools                  ... GB
     Enter numbers separated by commas (e.g. 1,6) >
 
-It then asks for credentials, prints the equivalent command, and asks
-before it starts. Use that command to run the same download again, or to
-run it under `nohup` or `screen` (below).
+It then asks for credentials, prints the equivalent command (use it to
+run the same download again), estimates how long the download will take,
+and asks before it starts. A download longer than about 30 minutes is
+offered a `screen` session, so it keeps going after you log off (next
+section).
+
+### Long downloads: screen
+
+A download in a plain terminal stops when you log off or lose the
+connection. A full download takes about 3–4 hours, so for anything long
+guided mode asks:
+
+    Still to download: 1,121.0 GB, about 3 h 54 min at 80 MB/s.
+    In this terminal it stops if you log off or lose the connection.
+      1) Start it in a screen session (recommended): you can log off and come back
+      2) Start it here, in this terminal
+      0) Don't start now
+    Choice [1] >
+
+With 1 (or Enter), the download starts in a `screen` session called
+`emu_fetch` (`emu_fetch_2`, ... if that name is taken), with the live
+progress line, and these instructions above it (also written to
+`fetch_progress.log`):
+
+    To leave it running and log off:  press Ctrl-A, then d
+    To come back later:               log in to pfe25, then  screen -r emu_fetch
+    To check progress from anywhere:  emu inputs status --dir ...
+
+1. **Leave it running:** press Ctrl-A, let go, then d. You are back in
+   your shell, and can log off.
+2. **Come back:** the session lives only on the host where it started
+   (named in the instructions). Log in to that host by name (at NAS,
+   `ssh pfe25`, not `ssh pfe`, which may pick another front end), then
+   `screen -r emu_fetch`. `screen -ls` lists your sessions.
+3. **Check without reattaching:** `emu inputs status --dir ...` works
+   from any host that sees the input directory.
+4. **When it's done:** the session shows how the download ended (or, if
+   it's not finished, the command to continue) and waits: press Enter to
+   close it.
+
+If the host reboots, the session is gone; run the same `emu inputs fetch`
+again (in guided mode or with the printed command) and it carries on
+where it stopped. If you started guided mode inside a `screen` or `tmux`
+session already, it just asks before starting. Where `screen` isn't
+installed, `tmux` is used (detach with Ctrl-B, then d; reattach with
+`tmux attach -t emu_fetch`); with neither, guided mode shows a `nohup`
+command instead.
+
+The credentials are passed to the session in a temporary file readable
+only by you, which the session deletes as it starts.
 
 ### Options
 
@@ -189,8 +236,10 @@ files, and any leftover `.part` files. It changes nothing. Without
 ## Running on NASA NAS (Pleiades)
 
 Compute nodes have no internet access, so download from a front end
-(`pfe`). A full download takes many hours, so run it so that it survives
-logging out, either under `nohup`:
+(pfe20, pfe21, pfe22 or pfe25). The simplest way is guided mode on a
+front end: run `emu inputs fetch` and choose the `screen` session (see
+"Long downloads: screen" above). A full download at NAS took 2 h 56 min
+(2026-12-04). To do it yourself instead, use `nohup`:
 
     export EMU_EARTHDATA_USER=myname
     export EMU_WEBDAV_PASSWORD=...
@@ -201,7 +250,8 @@ logging out, either under `nohup`:
 
     screen -S emu_fetch
     emu inputs fetch --dir /nobackup/$USER/emu_input_dir --all
-    # Ctrl-A d to detach; `screen -r emu_fetch` to reattach
+    # Ctrl-A d to detach; later, on the same front end, `screen -r emu_fetch`
+    # to reattach; `exit` to end the session when the download is done
 
 Under `nohup` there is no terminal to ask for credentials, so set the two
 environment variables (or use `--user`/`--password`) first. Follow
