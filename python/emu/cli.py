@@ -29,6 +29,7 @@ from emu.inputs.state import FetchState, LockHeldError
 from emu.inputs.status import collect_status, format_status
 from emu.inputs.tls import candidate_openers, cert_help, is_cert_error
 from emu.releases import ReleaseNotFoundError, load_release
+from emu.setup.record import installed_version
 
 EXIT_USAGE = 2
 
@@ -74,11 +75,36 @@ class CredentialsError(Exception):
     """Credentials are missing and can't be asked for."""
 
 
+def version_text(environ=None):
+    """What `emu --version` prints: the package version and, for an
+    install, the EMU version it was installed from.
+    """
+    environ = os.environ if environ is None else environ
+    text = f"emu {__version__}"
+    home = environ.get("EMU_HOME")
+    if home:
+        installed = installed_version(os.path.join(home, "ECCO-EIS"))
+        if installed:
+            text += f" (EMU {installed}, installed in {home})"
+    return text
+
+
+class _VersionAction(argparse.Action):
+    """--version: print version_text() as is (argparse's own version
+    action rewraps it, breaking long install paths) and exit.
+    """
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        print(version_text())
+        parser.exit()
+
+
 def build_parser(guided=False):
     # Top level: `emu inputs fetch|status`. With guided=True (a terminal),
     # --dir and --tools/--all may be left out and are asked for instead.
     parser = argparse.ArgumentParser(prog="emu", description="EMU orchestration tool")
-    parser.add_argument("--version", action="version", version=f"emu {__version__}")
+    parser.add_argument("--version", action=_VersionAction, nargs=0,
+                        help="show the emu and EMU versions and exit")
     subparsers = parser.add_subparsers(dest="command")
 
     inputs = subparsers.add_parser("inputs", help="manage EMU input downloads")
