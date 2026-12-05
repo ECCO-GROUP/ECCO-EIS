@@ -275,6 +275,10 @@ class Reporter:
         self._log(f"{self._prefix()}{state}: {summary}")
         self._write_snapshot(state)
 
+    def note(self, text):
+        """Add a line to the progress log (e.g. why the run is ending)."""
+        self._log(f"{self._prefix()}{text}")
+
     def _log(self, text):
         stamp = time.strftime("%Y-%m-%d %H:%M:%S")
         with open(os.path.join(self.root, PROGRESS_LOG), "a") as f:

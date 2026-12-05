@@ -183,6 +183,7 @@ only by you, which the session deletes as it starts.
 | `--jobs N` | downloads in progress at once (default 8) |
 | `--tries N` | attempts per file before giving it up (default 5) |
 | `--log-interval S` | seconds between lines in `fetch_progress.log` (default 60) |
+| `--time-limit T` | stop cleanly after `T` (e.g. `23h30m`, `90m`, `45s`), as Ctrl-C does; run again to continue (below) |
 | `--verify-only` | re-check files already on disk; no download (below) |
 | `--no-postprocess` | skip the Tracer Tool step after a `trc` fetch (below) |
 | `--user`, `--password` | credentials (see above) |
@@ -212,6 +213,19 @@ To move a running download into the background, press Ctrl-Z and then
 type `bg`. The progress line stops while the job is in the background
 (and starts again after `fg`); `fetch_progress.log` and
 `emu inputs status` keep working.
+
+### Stopping at a set time: `--time-limit`
+
+`--time-limit 23h30m` stops the download after 23.5 hours the same clean
+way Ctrl-C does (finished files kept, partial ones as `.part`, the lock
+released), says "Stopped at the time limit", and exits with status 1;
+`emu inputs status` shows "Last fetch stopped at time limit". Run the same
+command again to continue. It is meant for batch jobs: set it below the
+job's walltime so the job ends on its own terms. If the run hasn't
+stopped 10 minutes after the limit (e.g. a file read hangs on a stuck
+filesystem), `emu` notes it in `fetch_progress.log`, releases the lock and
+ends at once. Durations are `[N d][N h][N m][N s]` in that order, or
+plain seconds. `--verify-only` takes it too.
 
 ### Tracer Tool post-processing
 

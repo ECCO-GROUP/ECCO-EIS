@@ -20,7 +20,7 @@ from pathlib import Path
 
 from emu import __version__
 from emu.inputs.fetch import (EXIT_FAILURES, EXIT_OK, FAILURES_FILE, POSTPROCESS_FAILED,
-                              POSTPROCESS_LOG, STATE_FILE, VERIFY_FAILURES_FILE, postprocess,
+                              POSTPROCESS_LOG, STATE_FILE, parse_duration, VERIFY_FAILURES_FILE, postprocess,
                               fetch, verify)
 from emu.inputs import session
 from emu.inputs.progress import PROGRESS_LOG
@@ -49,6 +49,15 @@ def _positive_int(text):
     if value < 1:
         raise argparse.ArgumentTypeError(f"must be at least 1, got {value}")
     return value
+
+
+def _duration(text):
+    """argparse type for --time-limit: a duration, kept as given."""
+    try:
+        parse_duration(text)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error))
+    return text
 
 
 def _non_negative_number(text):
@@ -132,6 +141,9 @@ def build_parser(guided=False):
                          help="attempts per file (default: %(default)s)")
     fetch_p.add_argument("--log-interval", type=_non_negative_number, default=60,
                          help="seconds between fetch_progress.log lines (default: %(default)s)")
+    fetch_p.add_argument("--time-limit", type=_duration, metavar="DURATION",
+                         help="stop cleanly after this long, as Ctrl-C does (e.g. 23h30m, "
+                              "90m, 45s); run again to continue")
     fetch_p.add_argument("--verify-only", action="store_true",
                          help="only re-check md5s of files already on disk; no download, "
                               "no network access, no credentials")
@@ -373,6 +385,8 @@ def built_args(args):
     for option in ["release", "jobs", "tries", "log_interval"]:
         if getattr(args, option) != getattr(defaults, option):
             parts += [f"--{option.replace('_', '-')}", str(getattr(args, option))]
+    if args.time_limit:
+        parts += ["--time-limit", args.time_limit]
     if args.verify_only:
         parts.append("--verify-only")
     if args.no_postprocess:
@@ -549,6 +563,11 @@ def run_status(args):
     return EXIT_OK
 
 
+def _limit_seconds(args):
+    """--time-limit in seconds, or None."""
+    return parse_duration(args.time_limit) if args.time_limit else None
+
+
 def run_verify(args, selected, guided):
     """`emu inputs fetch --verify-only`: re-check md5s of the selected
     files on disk, with no network access and no credentials.
@@ -567,7 +586,7 @@ def run_verify(args, selected, guided):
     print(f"Checking {len(selected):,} files ({total / 1e9:,.1f} GB) in {root} "
           "against the inventory md5s (no network access)")
     try:
-        summary = verify(selected, root, jobs=args.jobs)
+        summary = verify(selected, root, jobs=args.jobs, time_limit=_limit_seconds(args))
     except LockHeldError as error:
         print(f"emu: {error}", file=sys.stderr)
         return EXIT_USAGE
@@ -586,7 +605,10 @@ def run_verify(args, selected, guided):
         for e, message in sorted(summary.errors, key=lambda r: r[0].path):
             print(f"  could not check: {e.path}: {message}")
         print("Run `emu inputs fetch` without --verify-only to download or repair them.")
-    if summary.interrupted:
+    if summary.time_limit_reached:
+        print(f"Stopped at the time limit ({args.time_limit}); run the same command again "
+              "to finish checking.")
+    elif summary.interrupted:
         print("Interrupted; run the same command again to finish checking.")
     if summary.exit_code == EXIT_OK:
         print("All files correct.")
@@ -662,6 +684,7 @@ def run_fetch(args):
         summary = fetch(
             selected, lambda path: to_url(path, release), root, auth,
             jobs=args.jobs, tries=args.tries, opener=opener, log_interval=args.log_interval,
+            time_limit=_limit_seconds(args),
         )
     except LockHeldError as error:
         print(f"emu: {error}", file=sys.stderr)
@@ -675,7 +698,10 @@ def run_fetch(args):
         print(f"Failed files (also in {os.path.join(root, FAILURES_FILE)}):")
         for result in sorted(summary.failed, key=lambda r: r.path):
             print(f"  {result.path}: {result.error}")
-    if summary.interrupted:
+    if summary.time_limit_reached:
+        print(f"Stopped at the time limit ({args.time_limit}); {summary.not_attempted} files "
+              "not attempted. Run the same command again to continue.")
+    elif summary.interrupted:
         print(f"Interrupted; {summary.not_attempted} files not attempted. "
               "Run the same command again to continue.")
     if summary.exit_code == EXIT_OK:

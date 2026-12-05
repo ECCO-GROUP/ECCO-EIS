@@ -20,6 +20,7 @@ the live progress line (on a terminal), fetch_progress.log and the
 
 import os
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -46,6 +47,73 @@ STATE_FILE = ".emu_fetch_state"
 LOCK_FILE = ".emu_fetch.lock"
 FAILURES_FILE = "fetch_failures.txt"
 
+# The run state recorded when --time-limit stops a fetch or verify, and
+# how long past the limit the backstop waits before ending the process
+TIME_LIMIT_STATE = "stopped at time limit"
+BACKSTOP_GRACE = 600.0
+
+_DURATION = re.compile(r"^(?:(\d+(?:\.\d+)?)d)?(?:(\d+(?:\.\d+)?)h)?"
+                       r"(?:(\d+(?:\.\d+)?)m)?(?:(\d+(?:\.\d+)?)s)?$")
+
+
+def parse_duration(text):
+    """Seconds in a duration such as 23h30m, 90m, 45s, 2d or 600 (plain
+    seconds); units in the order d, h, m, s. ValueError if it isn't one,
+    or isn't more than zero.
+    """
+    text = text.strip()
+    if re.fullmatch(r"\d+(?:\.\d+)?", text):
+        seconds = float(text)
+    else:
+        match = _DURATION.match(text)
+        if not text or not match or not any(match.groups()):
+            raise ValueError(f"not a duration: {text!r} (e.g. 23h30m, 90m, 45s)")
+        days, hours, minutes, secs = (float(g) if g else 0.0 for g in match.groups())
+        seconds = ((days * 24 + hours) * 60 + minutes) * 60 + secs
+    if seconds <= 0:
+        raise ValueError(f"the time limit must be more than zero, not {text!r}")
+    return seconds
+
+
+def _hard_exit(code):
+    """End the process at once (no cleanup), for the backstop."""
+    os._exit(code)
+
+
+class _TimeLimit:
+    """Sets `stop` once time_limit seconds have passed (the same clean
+    stop as Ctrl-C) and, as a backstop, if the run still hasn't ended
+    `grace` seconds later (a worker stuck where it can't see `stop`,
+    e.g. reading a file on a hung filesystem), logs it, releases the
+    lock and ends the process with exit status 1.
+    """
+
+    def __init__(self, time_limit, grace, stop, lock, log):
+        self.reached = False
+        self._done = threading.Event()
+        self._threads = []
+        if time_limit is None:
+            return
+
+        def at_limit():
+            # Stop cleanly at the limit, then give the run `grace` seconds
+            if self._done.wait(time_limit):
+                return
+            self.reached = True
+            stop.set()
+            if self._done.wait(grace):
+                return
+            log(f"did not stop within {grace:.0f} s of the time limit; ending the process")
+            lock.release()
+            _hard_exit(EXIT_FAILURES)
+        thread = threading.Thread(target=at_limit, daemon=True)
+        thread.start()
+        self._threads.append(thread)
+
+    def finished(self):
+        """The run has ended: cancel the timer and the backstop."""
+        self._done.set()
+
 
 class FetchSummary:
     """Totals for one fetch run."""
@@ -56,6 +124,7 @@ class FetchSummary:
         self.verified_existing = 0
         self.failed = []  # TransferResult for each failed entry
         self.interrupted = False
+        self.time_limit_reached = False
         self.not_attempted = 0
 
     @property
@@ -68,7 +137,7 @@ class FetchSummary:
 def fetch(entries, url_for, root, auth, jobs=8, tries=5, timeout=60,
           sleep=None, opener=None, stop=None, on_result=None,
           progress_stream=None, live=None, tick_seconds=1.0, log_interval=60,
-          foreground=None):
+          foreground=None, time_limit=None, grace=BACKSTOP_GRACE):
     """Bring every entry under `root` up to date; return a FetchSummary.
 
     entries:         InventoryEntry list (from manifest.select_entries)
@@ -84,6 +153,8 @@ def fetch(entries, url_for, root, auth, jobs=8, tries=5, timeout=60,
     log_interval:    seconds between fetch_progress.log lines
     foreground:      function telling whether to draw the live line now
                      (default: whether the job is in the terminal foreground)
+    time_limit:      seconds after which to stop cleanly, as on Ctrl-C
+                     (None: no limit); grace: the backstop's wait after it
 
     Raises state.LockHeldError if another fetch holds the directory.
     """
@@ -95,12 +166,13 @@ def fetch(entries, url_for, root, auth, jobs=8, tries=5, timeout=60,
     if live is None:
         live = hasattr(stream, "isatty") and stream.isatty()
 
-    with FetchLock(os.path.join(root, LOCK_FILE)):
+    with FetchLock(os.path.join(root, LOCK_FILE)) as lock:
         state = FetchState(os.path.join(root, STATE_FILE))
         verified = state.load_verified()
         progress = Progress(entries)
         reporter = Reporter(progress, root, stream, live, log_interval=log_interval,
                             foreground=foreground)
+        limit = _TimeLimit(time_limit, grace, stop, lock, reporter.note)
 
         # Work queue of entries; each worker takes the next until empty
         work = queue.Queue()
@@ -155,14 +227,15 @@ def fetch(entries, url_for, root, auth, jobs=8, tries=5, timeout=60,
                 t.join()
             summary.interrupted = True
         finally:
+            limit.finished()
             workers_done.set()
             reporter_thread.join()
 
         if stop.is_set():
             summary.interrupted = True
+        summary.time_limit_reached = limit.reached
         summary.not_attempted = work.qsize()
-        reporter.close("interrupted" if summary.interrupted else "finished",
-                       _summary_text(summary))
+        reporter.close(_run_state(summary), _summary_text(summary))
 
     _write_failures(root, summary)
     return summary
@@ -278,6 +351,7 @@ class VerifySummary:
         self.wrong_md5 = []
         self.errors = []  # (entry, message) for checks that raised
         self.interrupted = False
+        self.time_limit_reached = False
 
     @property
     def problems(self):
@@ -304,7 +378,8 @@ def check_file(entry, root):
 
 
 def verify(entries, root, jobs=4, stop=None, on_result=None, progress_stream=None,
-           live=None, tick_seconds=1.0, log_interval=60, foreground=None):
+           live=None, tick_seconds=1.0, log_interval=60, foreground=None, time_limit=None,
+           grace=BACKSTOP_GRACE):
     """Re-check every entry's file in `root` against the inventory,
     without network access and ignoring the state file; record good
     files as verified and forget bad ones. Returns a VerifySummary and
@@ -313,7 +388,7 @@ def verify(entries, root, jobs=4, stop=None, on_result=None, progress_stream=Non
     on_result: called with (path, outcome) for each file checked.
     The progress options are as for fetch(); the live line, the log
     and the snapshot (mode "verify") let `emu inputs status` show the
-    check's rate and ETA.
+    check's rate and ETA; time_limit and grace as for fetch().
     Raises state.LockHeldError if a fetch holds the directory.
     """
     stop = stop or threading.Event()
@@ -323,11 +398,12 @@ def verify(entries, root, jobs=4, stop=None, on_result=None, progress_stream=Non
     if live is None:
         live = hasattr(stream, "isatty") and stream.isatty()
 
-    with FetchLock(os.path.join(root, LOCK_FILE)):
+    with FetchLock(os.path.join(root, LOCK_FILE)) as lock:
         state = FetchState(os.path.join(root, STATE_FILE))
         progress = Progress(entries, mode="verify")
         reporter = Reporter(progress, root, stream, live, log_interval=log_interval,
                             foreground=foreground)
+        limit = _TimeLimit(time_limit, grace, stop, lock, reporter.note)
         work = queue.Queue()
         for entry in entries:
             work.put(entry)
@@ -390,10 +466,12 @@ def verify(entries, root, jobs=4, stop=None, on_result=None, progress_stream=Non
             for t in threads:
                 t.join()
         finally:
+            limit.finished()
             workers_done.set()
             reporter_thread.join()
         summary.interrupted = stop.is_set()
-        reporter.close("interrupted" if summary.interrupted else "finished",
+        summary.time_limit_reached = limit.reached
+        reporter.close(_run_state(summary),
                        f"{summary.ok} correct, {len(summary.missing)} missing, "
                        f"{len(summary.wrong_size)} wrong size, {len(summary.wrong_md5)} wrong md5")
 
@@ -410,6 +488,13 @@ def verify(entries, root, jobs=4, stop=None, on_result=None, progress_stream=Non
     elif not summary.interrupted and os.path.exists(report):
         os.remove(report)
     return summary
+
+
+def _run_state(summary):
+    """How a run ended, for the log and the snapshot."""
+    if summary.time_limit_reached:
+        return TIME_LIMIT_STATE
+    return "interrupted" if summary.interrupted else "finished"
 
 
 def _summary_text(summary):
