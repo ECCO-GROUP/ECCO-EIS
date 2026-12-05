@@ -61,13 +61,23 @@ password.
 
 1. `--user` and `--password`,
 2. the environment variables `EMU_EARTHDATA_USER` and `EMU_WEBDAV_PASSWORD`,
-3. a prompt, if you are at a terminal. The password is shown as you type
+3. the file `~/.emu_cred`, if you have one (below),
+4. a prompt, if you are at a terminal. The password is shown as you type
    it, so you can check it.
 
+`~/.emu_cred` holds the two values in tcsh or sh form, and must be
+readable only by you (`emu` refuses it otherwise):
+
+    setenv EMU_EARTHDATA_USER <Earthdata username>
+    setenv EMU_WEBDAV_PASSWORD <ECCO Drive WebDAV password>
+
+(or `export EMU_EARTHDATA_USER=...` lines), then `chmod 600 ~/.emu_cred`.
+The same file can be read by your shell with `source ~/.emu_cred` (tcsh).
+
 With no terminal (under `nohup`, in a batch job, or with input from a
-file) there is nobody to answer the prompt, so give them with options or
-environment variables. The credentials are checked with one request
-before any download starts. They are not written anywhere.
+file) there is nobody to answer the prompt, so use `~/.emu_cred`, options
+or environment variables. The credentials are checked with one request
+before any download starts. `emu` itself never writes them anywhere.
 
 `--verify-only` and `emu inputs status` need no credentials.
 

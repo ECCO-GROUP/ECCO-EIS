@@ -178,24 +178,84 @@ def build_parser(guided=False):
     return parser
 
 
+CRED_FILE = ".emu_cred"
+
+
+def cred_file_path():
+    """~/.emu_cred: the user's own credentials file."""
+    return os.path.join(os.path.expanduser("~"), CRED_FILE)
+
+
+def read_cred_file(path):
+    """{name: value} for the two EMU credentials in path, which holds
+    tcsh `setenv NAME value` or sh `export NAME=value` lines (comments
+    and blank lines allowed). None if the file doesn't exist. The file
+    must be readable only by its owner (mode 600).
+    """
+    if not os.path.exists(path):
+        return None
+    if os.stat(path).st_mode & 0o077:
+        raise CredentialsError(f"{path} is readable by others; it holds your password, so "
+                               f"emu won't use it until you run: chmod 600 {path}")
+    found = {}
+    with open(path) as f:
+        for number, line in enumerate(f, 1):
+            text = line.strip()
+            if not text or text.startswith("#"):
+                continue
+            # setenv NAME value   or   export NAME=value
+            try:
+                words = shlex.split(text)
+            except ValueError:
+                words = []
+            if len(words) == 3 and words[0] == "setenv":
+                name, value = words[1], words[2]
+            elif len(words) == 2 and words[0] == "export" and "=" in words[1]:
+                name, value = words[1].split("=", 1)
+            else:
+                raise CredentialsError(
+                    f"{path}, line {number}: expected `setenv NAME value` or "
+                    f"`export NAME=value`")
+            if name in (ENV_USER, ENV_PASSWORD):
+                found[name] = value
+    return found
+
+
 def get_credentials(args):
     """Return (username, password): from --user/--password, else the
     EMU_EARTHDATA_USER/EMU_WEBDAV_PASSWORD environment variables, else
-    an interactive prompt. The WebDAV password is shown as it is typed
-    so the user can check it; it is a download-only password.
+    ~/.emu_cred, else an interactive prompt. The WebDAV password is
+    shown as it is typed so the user can check it; it is a
+    download-only password.
     """
     user = args.user or os.environ.get(ENV_USER)
     password = args.password or os.environ.get(ENV_PASSWORD)
+
+    # ~/.emu_cred fills in whatever the options and environment didn't give
+    if not user or not password:
+        path = cred_file_path()
+        from_file = read_cred_file(path)
+        if from_file:
+            used = (not user and ENV_USER in from_file) or \
+                   (not password and ENV_PASSWORD in from_file)
+            user = user or from_file.get(ENV_USER)
+            password = password or from_file.get(ENV_PASSWORD)
+            if used:
+                print(f"Using credentials from {path}.")
+
     # With no terminal (nohup, batch job, stdin from a file) nobody can
     # answer a prompt, so say what to set instead of waiting or crashing
     if (not user or not password) and not _can_prompt():
-        needed = []
+        needed, lines = [], []
         if not user:
             needed.append(f"the Earthdata username (--user or ${ENV_USER})")
+            lines.append(f"`setenv {ENV_USER} ...`")
         if not password:
             needed.append(f"the ECCO Drive WebDAV password (--password or ${ENV_PASSWORD})")
+            lines.append(f"`setenv {ENV_PASSWORD} ...`")
         raise CredentialsError(
-            "No terminal to prompt for credentials; please give " + " and ".join(needed) + ".")
+            "No terminal to prompt for credentials; please give " + " and ".join(needed)
+            + f", or put {' and '.join(lines)} in ~/{CRED_FILE} (mode 600).")
     try:
         if not user:
             user = input("Earthdata username: ").strip()
@@ -204,7 +264,6 @@ def get_credentials(args):
     except EOFError:
         raise CredentialsError("No credentials entered (end of input).")
     return user, password
-
 
 TOOL_MENU = [
     ("samp", "Sampling"),

@@ -304,3 +304,105 @@ def test_real_run_with_stdin_from_dev_null_exits_2(tmp_path):
     assert proc.returncode == 2, proc.stderr
     assert "Traceback" not in proc.stderr
     assert "EMU_EARTHDATA_USER" in proc.stderr
+
+
+# ---- credentials from ~/.emu_cred (plan Task 6) ----
+
+def _cred_file(home, text, mode=0o600):
+    path = home / ".emu_cred"
+    path.write_text(text)
+    path.chmod(mode)
+    return path
+
+
+def _fetch_args():
+    return cli.build_parser().parse_args(["inputs", "fetch", "--dir", "d", "--all"])
+
+
+@pytest.fixture
+def no_env_creds(monkeypatch):
+    monkeypatch.delenv("EMU_EARTHDATA_USER", raising=False)
+    monkeypatch.delenv("EMU_WEBDAV_PASSWORD", raising=False)
+
+
+def test_cred_file_setenv_lines(private_home, no_env_creds, capsys):
+    _cred_file(private_home, "# my ECCO Drive login\n"
+                             "setenv EMU_EARTHDATA_USER fileuser\n"
+                             "setenv EMU_WEBDAV_PASSWORD 'file pass'\n\n")
+    assert cli.get_credentials(_fetch_args()) == ("fileuser", "file pass")
+    assert f"credentials from {private_home / '.emu_cred'}" in capsys.readouterr().out
+
+
+def test_cred_file_export_lines(private_home, no_env_creds):
+    _cred_file(private_home, 'export EMU_EARTHDATA_USER=fileuser\n'
+                             'export EMU_WEBDAV_PASSWORD="filepass"\n')
+    assert cli.get_credentials(_fetch_args()) == ("fileuser", "filepass")
+
+
+def test_options_and_environment_come_before_the_file(private_home, monkeypatch):
+    _cred_file(private_home, "setenv EMU_EARTHDATA_USER fileuser\n"
+                             "setenv EMU_WEBDAV_PASSWORD filepass\n")
+    monkeypatch.setenv("EMU_EARTHDATA_USER", "envuser")
+    monkeypatch.delenv("EMU_WEBDAV_PASSWORD", raising=False)
+    assert cli.get_credentials(_fetch_args()) == ("envuser", "filepass")
+    args = cli.build_parser().parse_args(["inputs", "fetch", "--dir", "d", "--all",
+                                          "--password", "optpass"])
+    assert cli.get_credentials(args) == ("envuser", "optpass")
+
+
+def test_cred_file_readable_by_others_is_refused(private_home, no_env_creds):
+    path = _cred_file(private_home, "setenv EMU_EARTHDATA_USER u\n", mode=0o644)
+    with pytest.raises(cli.CredentialsError) as error:
+        cli.get_credentials(_fetch_args())
+    assert str(path) in str(error.value) and "chmod 600" in str(error.value)
+
+
+def test_cred_file_refused_exits_2(remote, private_home, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "_can_prompt", lambda: False)
+    _cred_file(private_home, "setenv EMU_EARTHDATA_USER u\n", mode=0o640)
+    assert cli.main(["inputs", "fetch", "--dir", str(tmp_path / "in"), "--all"]) == 2
+    assert "chmod 600" in capsys.readouterr().err and remote.requests == []
+
+
+def test_malformed_cred_file_names_the_line(private_home, no_env_creds):
+    path = _cred_file(private_home, "setenv EMU_EARTHDATA_USER u\nset password = x\n")
+    with pytest.raises(cli.CredentialsError) as error:
+        cli.get_credentials(_fetch_args())
+    assert f"{path}, line 2" in str(error.value)
+
+
+def test_unknown_names_in_cred_file_are_ignored(private_home, no_env_creds):
+    _cred_file(private_home, "setenv OTHER_THING x\nsetenv EMU_EARTHDATA_USER u\n"
+                             "setenv EMU_WEBDAV_PASSWORD p\n")
+    assert cli.get_credentials(_fetch_args()) == ("u", "p")
+
+
+def test_missing_cred_file_falls_through_to_the_prompt(private_home, no_env_creds, monkeypatch):
+    monkeypatch.setattr(cli, "_can_prompt", lambda: True)
+    answers = iter(["promptuser", "promptpass"])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
+    assert cli.get_credentials(_fetch_args()) == ("promptuser", "promptpass")
+
+
+def test_partial_cred_file_prompts_for_the_rest(private_home, no_env_creds, monkeypatch):
+    monkeypatch.setattr(cli, "_can_prompt", lambda: True)
+    _cred_file(private_home, "setenv EMU_EARTHDATA_USER fileuser\n")
+    prompts = []
+    monkeypatch.setattr("builtins.input", lambda prompt: prompts.append(prompt) or "pp")
+    assert cli.get_credentials(_fetch_args()) == ("fileuser", "pp")
+    assert len(prompts) == 1 and "WebDAV" in prompts[0]
+
+
+def test_cred_file_needs_no_terminal(remote, private_home, tmp_path, monkeypatch, no_env_creds):
+    # As in a batch job: no terminal, no options, no environment; the file is enough
+    monkeypatch.setattr(cli, "_can_prompt", lambda: False)
+    _cred_file(private_home, f"setenv EMU_EARTHDATA_USER {remote.username}\n"
+                             f"setenv EMU_WEBDAV_PASSWORD {remote.password}\n")
+    assert cli.main(["inputs", "fetch", "--dir", str(tmp_path / "in"), "--all"]) == 0
+
+
+def test_without_a_terminal_the_message_mentions_the_file(remote, tmp_path, monkeypatch,
+                                                          no_env_creds, capsys):
+    monkeypatch.setattr(cli, "_can_prompt", lambda: False)
+    assert cli.main(["inputs", "fetch", "--dir", str(tmp_path / "in"), "--all"]) == 2
+    assert "~/.emu_cred" in capsys.readouterr().err

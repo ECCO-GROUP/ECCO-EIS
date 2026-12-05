@@ -292,6 +292,17 @@ def _corrupt(content):
     return bytes(b ^ 0xFF for b in content)
 
 
+@pytest.fixture(autouse=True)
+def private_home(tmp_path_factory, monkeypatch):
+    """Every test gets its own empty HOME (outside its tmp_path), so none
+    reads (or writes) the real ~/.emu_cred or ~/.emu of whoever runs the
+    tests.
+    """
+    home = tmp_path_factory.mktemp("home")
+    monkeypatch.setenv("HOME", str(home))
+    return home
+
+
 @pytest.fixture
 def drive_server(tmp_path):
     """A running fake ECCO Drive serving files from a temporary directory."""
