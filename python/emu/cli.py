@@ -29,7 +29,8 @@ from emu.inputs.state import FetchState, LockHeldError
 from emu.inputs.status import collect_status, format_status
 from emu.inputs.tls import candidate_openers, cert_help, is_cert_error
 from emu.releases import ReleaseNotFoundError, load_release
-from emu.settings import SettingsError
+from emu.settings import SettingsError, default_input_dir, load_site
+from emu.setup import checks
 from emu.setup.guided import NotConfirmed, ask_setup
 from emu.setup.install import SetupError, run_setup
 from emu.setup.record import VersionError, installed_version
@@ -127,8 +128,9 @@ def build_parser(guided=False):
         "fetch", help="download EMU input files, resuming and verifying md5s",
         description="Download EMU input files. Run in a terminal without --dir or "
                     "--tools/--all to be asked for them.")
-    fetch_p.add_argument("--dir", required=not guided,
-                         help="EMU input directory (emu_input_dir); created if missing")
+    fetch_p.add_argument("--dir",
+                         help="EMU input directory (emu_input_dir); created if missing "
+                              "(default for an install: <inputs root>/<release>)")
     which = fetch_p.add_mutually_exclusive_group(required=not guided)
     which.add_argument("--tools", type=_tool_list, metavar="TOOL[,TOOL...]",
                        help="fetch only the files these EMU tools need, e.g. samp,trc")
@@ -144,6 +146,8 @@ def build_parser(guided=False):
     fetch_p.add_argument("--time-limit", type=_duration, metavar="DURATION",
                          help="stop cleanly after this long, as Ctrl-C does (e.g. 23h30m, "
                               "90m, 45s); run again to continue")
+    fetch_p.add_argument("--no-space-check", action="store_true",
+                         help="start even if the space or quota check finds too little room")
     fetch_p.add_argument("--verify-only", action="store_true",
                          help="only re-check md5s of files already on disk; no download, "
                               "no network access, no credentials")
@@ -156,7 +160,8 @@ def build_parser(guided=False):
     # `emu inputs status`
     status_p = inputs_sub.add_parser(
         "status", help="show download progress for a directory (changes nothing)")
-    status_p.add_argument("--dir", required=True, help="EMU input directory")
+    status_p.add_argument("--dir", help="EMU input directory (default for an install: "
+                                        "<inputs root>/<release>)")
     status_p.add_argument("--tools", type=_tool_list, metavar="TOOL[,TOOL...]",
                           help="count only these tools' files (default: all files)")
     status_p.add_argument("--release", default="v4r4-llc90-flux",
@@ -410,9 +415,7 @@ def ask_where_to_run(args, selected, root):
     terminal) or None (don't start).
     """
     # Bytes still to fetch: the selection minus files already recorded
-    verified = FetchState(os.path.join(root, STATE_FILE)).load_verified()
-    remaining = sum(e.size for e in selected
-                    if (verified.get(e.path) or {}).get("md5") != e.md5)
+    remaining = sum(e.size for e in remaining_files(selected, root))
     seconds = session.estimate_seconds(remaining)
     inside = session.current_session()
     kind = session.available_kind()
@@ -536,8 +539,46 @@ def connect(release, auth, ca_files=None):
     return None, cert_help(release.base_url, tried)
 
 
+def site_input_dir(release_name):
+    """The install's default input directory for a release, or None in
+    a development checkout. SettingsError if site.json is bad.
+    """
+    site = load_site()
+    return default_input_dir(release_name, site) if site is not None else None
+
+
+def remaining_files(selected, root):
+    """The selected entries not yet recorded as verified in root."""
+    verified = FetchState(os.path.join(root, STATE_FILE)).load_verified()
+    return [e for e in selected if (verified.get(e.path) or {}).get("md5") != e.md5]
+
+
+def check_location(root, selected, space=True):
+    """The write check and, if space, the space/quota check for the
+    files still to fetch. Return (level, [messages]).
+    """
+    result = checks.check_writable(root)
+    if result.level == checks.PROBLEM:
+        return checks.PROBLEM, [result.message]
+    if not space:
+        return checks.OK, []
+    todo = remaining_files(selected, root)
+    result = checks.check_space(root, sum(e.size for e in todo), len(todo))
+    return result.level, [result.message]
+
+
 def run_status(args):
     """`emu inputs status`: print progress for --dir; returns the exit code."""
+    # The directory: --dir, else the install's default for the release
+    if args.dir is None:
+        try:
+            args.dir = site_input_dir(args.release)
+        except SettingsError as error:
+            print(f"emu: {error}", file=sys.stderr)
+            return EXIT_USAGE
+        if args.dir is None:
+            print("emu: give the input directory with --dir", file=sys.stderr)
+            return EXIT_USAGE
     root = os.path.abspath(args.dir)
     if not os.path.isdir(root):
         print(f"emu: {root} does not exist or is not a directory", file=sys.stderr)
@@ -628,12 +669,26 @@ def run_fetch(args):
         inventory = REPO_ROOT / inventory
     entries = parse_inventory(inventory)
 
-    # Guided mode: ask for whatever wasn't given on the command line
-    guided = args.dir is None or not (args.tools or args.all)
+    # The install's default directory for this release (None in a checkout)
+    try:
+        default_dir = site_input_dir(release.name)
+    except SettingsError as error:
+        print(f"emu: {error}", file=sys.stderr)
+        return EXIT_USAGE
+
+    # Guided mode: ask for whatever wasn't given on the command line (the
+    # directory last, so its checks know what is to be fetched)
+    guided = _interactive() and (args.dir is None or not (args.tools or args.all))
+    if args.dir is None and not guided:
+        if default_dir is None:
+            print("emu: give the input directory with --dir", file=sys.stderr)
+            return EXIT_USAGE
+        args.dir = default_dir
+    asked_dir = guided and args.dir is None
     if guided:
         print(f"\nEMU input download (release {release.name})\n")
         if args.dir is None:
-            args.dir = ask_directory(os.path.join(os.getcwd(), "emu_input_dir"))
+            args.dir = ask_directory(default_dir or os.path.join(os.getcwd(), "emu_input_dir"))
             print()
         if not (args.tools or args.all):
             args.tools, args.all = ask_tools(entries, release)
@@ -644,6 +699,34 @@ def run_fetch(args):
     except UnknownToolError as error:
         print(f"emu: {error}", file=sys.stderr)
         return EXIT_USAGE
+
+    # Write and space checks now that the selection is known; a directory
+    # chosen in guided mode can be replaced, a given one stops the run
+    space = not (args.verify_only or args.no_space_check)
+    while True:
+        level, messages = check_location(os.path.abspath(args.dir), selected, space=space)
+        if level != checks.PROBLEM:
+            for message in messages if level == checks.WARNING else []:
+                print(f"Note: {message}")
+            break
+        if not asked_dir:
+            for message in messages:
+                print(f"emu: {message}", file=sys.stderr)
+            if space and "Can't write" not in messages[0]:
+                print("emu: use --no-space-check to start anyway", file=sys.stderr)
+            return EXIT_USAGE
+        for message in messages:
+            print(f"  {message}")
+        if "Can't write" in messages[0] or "not a directory" in messages[0]:
+            print("  Choose another directory.")
+        else:
+            choice = None
+            while choice not in ("", "1", "2"):
+                choice = input("  1) Enter another directory  2) Keep this one [1] > ").strip()
+            if choice == "2":
+                break
+        args.dir = ask_directory(args.dir)
+        print()
 
     if guided:
         names = "all tools" if args.all else ", ".join(args.tools)

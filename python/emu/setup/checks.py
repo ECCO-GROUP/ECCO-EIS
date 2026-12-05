@@ -200,8 +200,7 @@ def check_space(path, needed_bytes, needed_files, statvfs=os.statvfs, quota=lust
     bytes_left, bytes_where = min(available, key=lambda a: a[0])
     detail = f"{'; '.join(parts)} ({note})"
     if needed_bytes > bytes_left:
-        return CheckResult(PROBLEM, f"Not enough space in {target}: {needed_bytes / GB:,.1f} GB "
-                                    f"needed, {bytes_left / GB:,.1f} GB {bytes_where}. {detail}")
+        return CheckResult(PROBLEM, f"Not enough space in {target}: {detail}")
     if available_files:
         files_left, files_where = min(available_files, key=lambda a: a[0])
         if needed_files > files_left:

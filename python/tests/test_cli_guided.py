@@ -114,8 +114,9 @@ def test_not_a_terminal_still_requires_the_options(monkeypatch, capsys):
         cli.main(["inputs", "fetch", "--dir", "x"])
     assert exc_info.value.code == 2
     assert "--tools" in capsys.readouterr().err
-    with pytest.raises(SystemExit):
-        cli.main(["inputs", "fetch", "--all"])
+    monkeypatch.delenv("EMU_HOME", raising=False)
+    assert cli.main(["inputs", "fetch", "--all"]) == 2
+    assert "--dir" in capsys.readouterr().err
 
 
 # ---- offering to save typed credentials in ~/.emu_cred ----

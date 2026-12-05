@@ -176,7 +176,7 @@ only by you, which the session deletes as it starts.
 
 | Option | Meaning |
 |---|---|
-| `--dir DIR` | input directory (`emu_input_dir`); created if missing |
+| `--dir DIR` | input directory (`emu_input_dir`); created if missing. With an install made by `emu setup`, the default is `<inputs root>/<release>` |
 | `--tools samp,trc` | only the files these tools need: `samp fgrd adj conv trc budg msim atrb` |
 | `--all` | every input file (about 1.1 TB) |
 | `--release NAME` | ECCO release (default and, for now, only: `v4r4-llc90-flux`) |
@@ -184,6 +184,7 @@ only by you, which the session deletes as it starts.
 | `--tries N` | attempts per file before giving it up (default 5) |
 | `--log-interval S` | seconds between lines in `fetch_progress.log` (default 60) |
 | `--time-limit T` | stop cleanly after `T` (e.g. `23h30m`, `90m`, `45s`), as Ctrl-C does; run again to continue (below) |
+| `--no-space-check` | start even if the space or quota check finds too little room |
 | `--verify-only` | re-check files already on disk; no download (below) |
 | `--no-postprocess` | skip the Tracer Tool step after a `trc` fetch (below) |
 | `--user`, `--password` | credentials (see above) |
@@ -195,6 +196,19 @@ tools only downloads the extra files, so you can start with
 Example:
 
     emu inputs fetch --dir /nobackup/me/emu_input_dir --tools samp,budg
+
+### Checks before downloading
+
+Before it starts, `emu inputs fetch` checks that it can write to the
+input directory (by creating and removing a test file; if not, it names
+the directory's owner) and that there is room for the files still to
+fetch: free space and free file slots, and on Lustre your quota (`lfs
+quota`). If there isn't, it stops with the numbers (exit status 2), or in
+guided mode asks for another directory or lets you keep this one.
+`--no-space-check` skips the space check; `--verify-only` needs only the
+write check. Everything it writes (directories, inputs, logs, state) is
+readable by other users, whatever your umask, so a shared input
+directory works for everyone.
 
 ### Interrupting and resuming
 
@@ -252,7 +266,7 @@ targets are checked. Problems are listed and written to
 
 ## Watching progress: `emu inputs status`
 
-    emu inputs status --dir DIR [--tools TOOL[,TOOL...]]
+    emu inputs status [--dir DIR] [--tools TOOL[,TOOL...]]
 
 From any terminal, while a download runs or after it has stopped, this
 shows how many files and bytes are in place and still to fetch, whether a

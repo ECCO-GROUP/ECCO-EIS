@@ -18,6 +18,7 @@ the live progress line (on a terminal), fetch_progress.log and the
 .emu_fetch_progress.json snapshot (see progress.py).
 """
 
+import contextlib
 import os
 import queue
 import re
@@ -73,6 +74,20 @@ def parse_duration(text):
     if seconds <= 0:
         raise ValueError(f"the time limit must be more than zero, not {text!r}")
     return seconds
+
+
+@contextlib.contextmanager
+def _shared_umask():
+    """Run with umask 022, so everything a fetch or verify creates
+    (directories, inputs, state, log, snapshot, reports) is readable by
+    other users of a shared input directory, whatever the user's own
+    umask; the user's umask is restored afterwards.
+    """
+    old = os.umask(0o022)
+    try:
+        yield
+    finally:
+        os.umask(old)
 
 
 def _hard_exit(code):
@@ -158,6 +173,14 @@ def fetch(entries, url_for, root, auth, jobs=8, tries=5, timeout=60,
 
     Raises state.LockHeldError if another fetch holds the directory.
     """
+    with _shared_umask():
+        return _fetch(entries, url_for, root, auth, jobs, tries, timeout, sleep, opener, stop,
+                      on_result, progress_stream, live, tick_seconds, log_interval, foreground,
+                      time_limit, grace)
+
+
+def _fetch(entries, url_for, root, auth, jobs, tries, timeout, sleep, opener, stop, on_result,
+           progress_stream, live, tick_seconds, log_interval, foreground, time_limit, grace):
     os.makedirs(root, exist_ok=True)
     stop = stop or threading.Event()
     summary = FetchSummary()
@@ -391,6 +414,13 @@ def verify(entries, root, jobs=4, stop=None, on_result=None, progress_stream=Non
     check's rate and ETA; time_limit and grace as for fetch().
     Raises state.LockHeldError if a fetch holds the directory.
     """
+    with _shared_umask():
+        return _verify(entries, root, jobs, stop, on_result, progress_stream, live,
+                       tick_seconds, log_interval, foreground, time_limit, grace)
+
+
+def _verify(entries, root, jobs, stop, on_result, progress_stream, live, tick_seconds,
+            log_interval, foreground, time_limit, grace):
     stop = stop or threading.Event()
     summary = VerifySummary()
     summary_lock = threading.Lock()

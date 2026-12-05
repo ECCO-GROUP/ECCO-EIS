@@ -69,10 +69,11 @@ def test_tools_and_all_are_mutually_exclusive(capsys):
     assert exc_info.value.code == 2
 
 
-def test_dir_is_required(capsys):
-    with pytest.raises(SystemExit) as exc_info:
-        cli.main(["inputs", "fetch", "--all"])
-    assert exc_info.value.code == 2
+def test_dir_is_required(monkeypatch, capsys):
+    # Without an install (no EMU_HOME) there is no default directory
+    monkeypatch.delenv("EMU_HOME", raising=False)
+    monkeypatch.setattr(cli, "_interactive", lambda: False)
+    assert cli.main(["inputs", "fetch", "--all"]) == 2
     assert "--dir" in capsys.readouterr().err
 
 
@@ -299,7 +300,8 @@ def test_real_run_with_stdin_from_dev_null_exits_2(tmp_path):
            if k not in ("EMU_EARTHDATA_USER", "EMU_WEBDAV_PASSWORD")}
     proc = subprocess.run(
         [sys.executable, "-c", "import sys; from emu import cli; sys.exit(cli.main())",
-         "inputs", "fetch", "--dir", str(tmp_path / "in"), "--tools", "samp"],
+         "inputs", "fetch", "--dir", str(tmp_path / "in"), "--tools", "samp",
+         "--no-space-check"],  # samp's real 208 GB needn't fit in the test's /tmp
         stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env, cwd=str(tmp_path))
     assert proc.returncode == 2, proc.stderr
     assert "Traceback" not in proc.stderr
