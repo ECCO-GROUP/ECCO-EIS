@@ -11,6 +11,8 @@ import base64
 import http.server
 import os
 import socketserver
+import ssl
+import subprocess
 import sys
 import threading
 import time
@@ -72,6 +74,7 @@ class FakeDriveServer:
         self.requests = []
         self._httpd = None
         self._thread = None
+        self.certfile = None
         # Seconds each request takes before replying, so concurrency tests
         # can see overlapping requests; and counters of how many overlap
         self.delay = 0.0
@@ -109,16 +112,23 @@ class FakeDriveServer:
     @property
     def base_url(self):
         host, port = self._httpd.server_address[:2]
-        return f"http://{host}:{port}"
+        scheme = "https" if self.certfile else "http"
+        return f"{scheme}://{host}:{port}"
 
     def url(self, rel_path):
         """Full URL for a served file, with path segments percent-encoded."""
         return self.base_url + "/" + "/".join(quote(s) for s in rel_path.split("/"))
 
-    def start(self):
+    def start(self, certfile=None):
         # Bind to an OS-chosen free port on loopback, serve in a daemon thread
         handler = _make_handler(self)
         self._httpd = _ThreadingServer(("127.0.0.1", 0), handler)
+        # With a certificate (PEM file holding key and certificate), serve HTTPS
+        self.certfile = certfile
+        if certfile:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(certfile)
+            self._httpd.socket = context.wrap_socket(self._httpd.socket, server_side=True)
         # A short poll interval makes shutdown() return quickly (default 0.5 s)
         self._thread = threading.Thread(
             target=self._httpd.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
@@ -288,5 +298,36 @@ def drive_server(tmp_path):
     root.mkdir()
     server = FakeDriveServer(root)
     server.start()
+    yield server
+    server.stop()
+
+
+@pytest.fixture(scope="session")
+def self_signed_cert(tmp_path_factory):
+    """A self-signed certificate for 127.0.0.1, as one PEM file with its
+    key: no standard CA list trusts it, like a certificate chain a
+    Python's own CA list can't verify.
+    """
+    pem = tmp_path_factory.mktemp("cert") / "server.pem"
+    try:
+        subprocess.run(
+            ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
+             "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
+             "-keyout", str(pem), "-out", str(pem.with_suffix(".crt"))],
+            check=True, capture_output=True)
+    except (OSError, subprocess.CalledProcessError) as error:
+        pytest.skip(f"cannot make a test certificate with openssl: {error}")
+    # One file with key then certificate, for the server; the .crt alone is the "CA list"
+    pem.write_text(pem.read_text() + pem.with_suffix(".crt").read_text())
+    return pem
+
+
+@pytest.fixture
+def https_drive_server(tmp_path, self_signed_cert):
+    """drive_server over HTTPS with the self-signed certificate."""
+    root = tmp_path / "drive_https"
+    root.mkdir()
+    server = FakeDriveServer(root)
+    server.start(certfile=str(self_signed_cert))
     yield server
     server.stop()

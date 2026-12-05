@@ -23,6 +23,7 @@ from emu.inputs.fetch import (EXIT_FAILURES, EXIT_OK, FAILURES_FILE, POSTPROCESS
 from emu.inputs.manifest import UnknownToolError, parse_inventory, select_entries, to_url
 from emu.inputs.state import LockHeldError
 from emu.inputs.status import collect_status, format_status
+from emu.inputs.tls import candidate_openers, cert_help, is_cert_error
 from emu.releases import ReleaseNotFoundError, load_release
 
 EXIT_USAGE = 2
@@ -223,9 +224,11 @@ def built_command(args):
     return " ".join(parts)
 
 
-def check_credentials(release, auth, opener):
+def check_credentials(release, auth, opener, raise_cert_errors=False):
     """Request the release's base URL once, as `wget --spider` does in
     1.2a. Return None if the credentials work, else an error message.
+    With raise_cert_errors, a failed certificate check is raised (as
+    urllib.error.URLError) instead, so another CA list can be tried.
     """
     request = urllib.request.Request(release.base_url.rstrip("/") + "/")
     token = base64.b64encode(f"{auth[0]}:{auth[1]}".encode()).decode()
@@ -241,7 +244,32 @@ def check_credentials(release, auth, opener):
                     "Earthdata password; see https://ecco.jpl.nasa.gov/drive/).")
         return f"Credential check got HTTP {error.code} from {release.base_url}"
     except (urllib.error.URLError, OSError) as error:
+        if raise_cert_errors and is_cert_error(error):
+            raise
         return f"Cannot reach {release.base_url}: {error}"
+
+
+def connect(release, auth, ca_files=None):
+    """Check the credentials with an opener whose CA list verifies ECCO
+    Drive's certificate: urllib's default first, then the system CA
+    lists (see emu.inputs.tls). Return (opener, None) on success, else
+    (None, error message).
+    """
+    tried = []
+    for ca_file, opener in candidate_openers(ca_files):
+        # Check the credentials (and the certificate) with this CA list
+        try:
+            problem = check_credentials(release, auth, opener, raise_cert_errors=True)
+        except urllib.error.URLError:
+            if ca_file is not None:
+                tried.append(ca_file)
+            continue
+        if problem is None and ca_file is not None:
+            print(f"Python's own CA list could not verify {release.base_url}; "
+                  f"using the system CA list {ca_file}.")
+        return (opener, None) if problem is None else (None, problem)
+    # No CA list verified the certificate
+    return None, cert_help(release.base_url, tried)
 
 
 def run_status(args):
@@ -365,8 +393,7 @@ def run_fetch(args):
         if input("Start downloading now? [Y/n] > ").strip().lower() not in ("", "y", "yes"):
             print("Not started.")
             return EXIT_OK
-    opener = urllib.request.build_opener()
-    problem = check_credentials(release, auth, opener)
+    opener, problem = connect(release, auth)
     if problem:
         print(f"emu: {problem}", file=sys.stderr)
         return EXIT_USAGE

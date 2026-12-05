@@ -71,6 +71,18 @@ before any download starts. They are not written anywhere.
 
 `--verify-only` and `emu inputs status` need no credentials.
 
+### Certificates
+
+Some Pythons check server certificates against their own list of
+certificate authorities (CAs) rather than the operating system's, and
+that list may not verify ecco.jpl.nasa.gov. (At NAS, the pkgsrc Python on
+the front ends fails with `CERTIFICATE_VERIFY_FAILED`, while `wget`
+works.) When that happens, `emu inputs fetch` tries the system CA lists
+(`/etc/pki/tls/certs/ca-bundle.crt`, `/etc/ssl/certs/ca-certificates.crt`
+or `/etc/ssl/ca-bundle.pem`) and says which one it uses. Certificates are
+always checked. If you set `SSL_CERT_FILE` or `SSL_CERT_DIR` yourself,
+`emu` uses only that.
+
 ## Downloading: `emu inputs fetch`
 
 ### Guided mode
