@@ -11,7 +11,24 @@ Version 2.0 (11/18/2026)
       selected tools, checks every file against the md5 in the input
       inventory, resumes interrupted downloads when rerun, retries
       failed transfers, and reports progress ("emu inputs status").
-      The existing download in emu_setup.sh is unchanged,
+      Run in a terminal without options it asks for what it needs:
+      for a long download it offers a screen session (to log off and
+      come back) or, where the install has PBS, writes and submits a
+      batch job; it can save the user's ECCO Drive credentials in
+      ~/.emu_cred. It checks space (incl. Lustre quota) and write
+      access before starting, and can stop at a set time
+      (--time-limit). The existing download in emu_setup.sh is
+      unchanged,
+
+   c) Added "emu setup" (python/README.md), which installs this
+      Python part of EMU once for every user of a system: it copies a
+      committed ECCO-EIS version into a shared directory, writes the
+      "emu" command and the site settings (input directory, batch
+      system and #PBS lines, front end), checks space and access, and
+      records each install or update (date, user, EMU version) in
+      install_record.txt. Users only add <install>/bin to their PATH;
+      nothing goes in their home directories except, with their OK,
+      ~/.emu_cred and ~/.emu/settings.json,
 
 Version 1.2a (12/16/2025)
    a) For clarity, re-ordered "monthly/daily" prompt in Sampling

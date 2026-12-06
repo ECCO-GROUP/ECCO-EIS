@@ -472,3 +472,21 @@ def test_detect_front_end(tmp_path):
     rc.write_text("data_host x\n")
     assert guided.detect_front_end(str(rc)) is None
     assert guided.detect_front_end(str(tmp_path / "none")) is None
+
+
+def test_checkout_launcher_runs_setup(source_repo, tmp_path):
+    # python/bin/emu runs emu from a checkout, e.g. for the first `emu setup`
+    launcher = os.path.join(os.path.dirname(__file__), "..", "bin", "emu")
+    env = {"PATH": os.path.dirname(PYTHON) + ":/usr/bin:/bin", "HOME": str(tmp_path)}
+    result = subprocess.run([launcher, "--version"], capture_output=True, text=True, env=env,
+                            cwd=str(tmp_path))
+    assert result.returncode == 0 and result.stdout.startswith("emu ")
+    result = subprocess.run(
+        [launcher, "setup", "--yes", "--source", str(source_repo), "--prefix",
+         str(tmp_path / "emu"), "--inputs-root", str(tmp_path / "in"), "--batch", "none",
+         "--python", PYTHON], capture_output=True, text=True, env=env, cwd=str(tmp_path))
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "emu" / "bin" / "emu").exists()
+    result = subprocess.run([launcher, "--version"], capture_output=True, text=True,
+                            env=dict(env, EMU_PYTHON="/nonexistent/python3"))
+    assert result.returncode != 0

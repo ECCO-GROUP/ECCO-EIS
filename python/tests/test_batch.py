@@ -1,6 +1,6 @@
 """Tests for the PBS job script renderer (emu.inputs.batch). The scripts
 are checked with `bash -n` and run with fake ssh, ssh-balance and emu
-commands, as the hand-written pbs_emu_fetch.sh was (fbc3e26).
+commands, as the hand-written pbs_emu_fetch.sh it replaces was (fbc3e26).
 """
 
 import os

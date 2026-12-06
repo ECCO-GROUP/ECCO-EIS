@@ -1,0 +1,13 @@
+#!/bin/sh
+# Run emu from this ECCO-EIS checkout, without installing it: e.g.
+# `python/bin/emu setup` to install EMU for every user of the system.
+# Uses python3 from PATH (set EMU_PYTHON to use another), isolated from
+# the user's environment (-I), with this checkout's python/ directory.
+here=$(cd "$(dirname "$0")/.." && pwd)
+exec "${EMU_PYTHON:-python3}" -I -c '
+import sys
+if sys.version_info < (3, 9):
+    sys.exit("emu needs Python 3.9 or later; %s is %d.%d" % ((sys.executable,) + sys.version_info[:2]))
+sys.path.insert(0, sys.argv.pop(1))
+from emu.cli import main
+sys.exit(main())' "$here" "$@"

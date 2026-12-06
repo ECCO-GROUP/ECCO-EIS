@@ -1,10 +1,15 @@
 # emu: Python tools for EMU
 
 `emu` is the Python package for the ECCO Modeling Utilities (EMU). So far
-it has one feature, a downloader for EMU's input files:
+it installs EMU for the users of a system and downloads EMU's input files:
 
+    emu setup           install EMU once for every user of the system (or update it)
     emu inputs fetch    download input files, resuming and verifying md5s
     emu inputs status   show how far a download has got (changes nothing)
+
+Every command asks for what it needs when run in a terminal (guided
+mode) and shows the equivalent command with options, which can be used
+in scripts and batch jobs.
 
 It is an optional alternative to the input download in `emu_setup.sh` /
 `emu_input_install.sh`, which are unchanged. It produces the same
@@ -28,26 +33,81 @@ What it adds over the 1.2a installer:
 ## Requirements and installation
 
 Python 3.9 or later. Nothing else: the package uses only the Python
-standard library. To install from the ECCO-EIS directory:
+standard library, and needs neither `pip` nor a virtual environment.
 
-    pip install --user -e ./python
+### Installing for everyone (the maintainer)
 
-This puts an `emu` command in `~/.local/bin` (add that to your `PATH` if
-needed). `-e` (editable) means a `git pull` of ECCO-EIS updates the
-command, with no need to reinstall. Install it this way (not from a copy
-of the `python` directory): the command reads EMU's inventory from the
-ECCO-EIS checkout. Check it with `emu --version`.
+EMU is installed once per system, by whoever maintains it there, from an
+ECCO-EIS git checkout:
 
-An editable install needs pip 21.3 or later (`python3 -m pip install
---user --upgrade pip`). If your Python has no `pip`, or you prefer to keep
-the install separate, use a virtual environment:
+    git clone https://github.com/ECCO-GROUP/ECCO-EIS.git
+    cd ECCO-EIS && git checkout phase1
+    python/bin/emu setup
 
-    python3 -m venv ~/emu_venv
-    ~/emu_venv/bin/python -m pip install --upgrade pip
-    ~/emu_venv/bin/python -m pip install -e ./python
+(`python/bin/emu` runs `emu` straight from the checkout with the
+`python3` on your `PATH`; set `EMU_PYTHON` to use another one.)
 
-and run `~/emu_venv/bin/emu` (or activate the environment with
-`source ~/emu_venv/bin/activate`, `activate.csh` in csh/tcsh).
+`emu setup` asks:
+
+1. the **install directory**, e.g. `/nobackup/<you>/emu` (every user runs
+   EMU from here);
+2. the **directory for input files**, e.g. `/nobackup/<you>/emu_inputs`;
+   each release gets its own subdirectory
+   (`emu_inputs/v4r4-llc90-flux/`);
+3. the **batch system** (PBS, or none) and, for PBS, the `#PBS` lines
+   every user's jobs get (system settings such as
+   `-l select=1:ncpus=40:model=cas_ait` and `-q long`; personal ones such
+   as `-W group_list=...` are asked of each user later), the default
+   walltime, and the **front end** compute nodes reach the internet
+   through (`pfe` at NAS). PBS and `pfe` are suggested when the host has
+   `qsub` and NAS's `/etc/ballastrc`.
+
+Each location is checked as you enter it (write access, free space and,
+on Lustre, your quota), and you can choose another. Before installing,
+it shows the full command that does the same without questions
+(`emu setup --prefix ... --inputs-root ... --yes`). It then:
+
+- copies the checkout's last commit into `<install dir>/ECCO-EIS/` (a
+  checkout with uncommitted changes is refused unless `--allow-dirty`:
+  the record would not identify the code);
+- writes the `emu` command, `<install dir>/bin/emu`, and the site
+  settings, `<install dir>/site.json`;
+- makes the install readable by all and lists any parent directory that
+  still keeps other users out, with the `chmod o+x` that fixes it;
+- adds a line to `<install dir>/install_record.txt`: date and time, who
+  installed, host, EMU version (e.g. `v1.2a-ref-29-g7ec5142`), releases,
+  paths and Python version.
+
+To update, `git pull` the checkout and run `emu setup` again with the
+same install directory: the site settings are kept (shown, and changed
+only if you say so), the new copy replaces the old one only once it is
+complete, and a new record line is added. It warns if a fetch may be
+running from the install.
+
+### Using it (every user)
+
+Add the install's `bin` directory to your `PATH`, e.g. in `~/.bashrc` or
+`~/.cshrc`:
+
+    export PATH=/nobackup/<maintainer>/emu/bin:$PATH        # bash
+    setenv PATH /nobackup/<maintainer>/emu/bin:$PATH        # csh/tcsh
+
+`emu --version` names the EMU version and where it is installed. EMU
+writes nothing to your home directory except two personal files, and
+only when you agree: `~/.emu_cred` (your ECCO Drive credentials, below)
+and `~/.emu/settings.json` (your own `#PBS` lines, e.g. your group).
+
+The input directory belongs to the maintainer, who fetches the inputs
+(other users can read them). If you can't write to it, `emu inputs fetch`
+says whom to ask; you can also fetch into a directory of your own with
+`--dir`.
+
+### Working from a checkout (developers)
+
+`python/bin/emu` runs `emu` from the checkout without installing it
+(or `pip install -e ./python` into a virtual environment). Without an
+install there is no default input directory (give `--dir`) and no batch
+choice; otherwise it works the same.
 
 ## Credentials
 
@@ -282,8 +342,9 @@ files, and any leftover `.part` files. It changes nothing. Without
 Compute nodes have no internet access, so download from a front end
 (pfe20, pfe21, pfe22 or pfe25). The simplest way is guided mode on a
 front end: run `emu inputs fetch` and choose the `screen` session (see
-"Long downloads: screen" above). A full download at NAS took 2 h 56 min
-(2026-12-04). To do it yourself instead, use `nohup`:
+"Long downloads: screen" above); it costs no allocation. A full download
+at NAS took 2 h 56 min (2026-12-04). Or choose the batch job (below).
+To do it yourself instead, use `nohup`:
 
     export EMU_EARTHDATA_USER=myname
     export EMU_WEBDAV_PASSWORD=...
@@ -297,8 +358,8 @@ front end: run `emu inputs fetch` and choose the `screen` session (see
     # Ctrl-A d to detach; later, on the same front end, `screen -r emu_fetch`
     # to reattach; `exit` to end the session when the download is done
 
-Under `nohup` there is no terminal to ask for credentials, so set the two
-environment variables (or use `--user`/`--password`) first. Follow
+Under `nohup` there is no terminal to ask for credentials, so keep them
+in `~/.emu_cred` or set the two environment variables first. Follow
 progress with `emu inputs status --dir ...` or
 `tail -f /nobackup/$USER/emu_input_dir/fetch_progress.log`. If the front
 end reboots or the run is killed, start the same command again.
@@ -365,6 +426,7 @@ Besides the input files themselves, `emu inputs fetch` writes:
 | `fetch_failures.txt` | files that failed in the last fetch, and why (removed after a clean run) |
 | `verify_failures.txt` | problems found by the last `--verify-only` check (removed after a clean check) |
 | `postprocess.log` | output of `reverseintime_all.sh` for the Tracer Tool |
+| `batch/` | batch job scripts written by guided fetch, and their PBS output |
 | `<file>.part` | partly downloaded file, resumed by the next run |
 | `<file>.bad` | a file that was already there but had the wrong size or md5, moved aside before downloading it again; delete it when no longer needed |
 
@@ -378,5 +440,5 @@ downloads nothing that is already correct.
 The tests use a local fake ECCO Drive server and never contact the real
 one:
 
-    pip install --user -e './python[dev]'
-    cd python && python3 -m pytest tests
+    python3 -m venv /path/to/venv && /path/to/venv/bin/pip install -e './python[dev]'
+    /path/to/venv/bin/python -m pytest python/tests
