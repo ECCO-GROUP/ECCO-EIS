@@ -1,5 +1,5 @@
 #PBS -S /bin/bash 
-#PBS -l select=1:ncpus=40:model=sky_ele
+#PBS -l select=1:ncpus=40:model=cas_ait
 #PBS -l walltime=02:00:00
 #PBS -j oe
 #PBS -o ./

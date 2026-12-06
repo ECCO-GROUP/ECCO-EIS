@@ -30,6 +30,11 @@ Version 2.0 (11/18/2026)
       nothing goes in their home directories except, with their OK,
       ~/.emu_cred and ~/.emu/settings.json,
 
+   d) The NAS PBS job scripts and nproc/*/PBS_nodes now select Aitken
+      Cascade Lake nodes (model=cas_ait) instead of Electra Skylake
+      (sky_ele); both have 40 cores per node, so node counts are
+      unchanged,
+
 Version 1.2a (12/16/2025)
    a) For clarity, re-ordered "monthly/daily" prompt in Sampling
      (samp) and Attribution (atrb) Tools, 
