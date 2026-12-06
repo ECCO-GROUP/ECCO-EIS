@@ -250,3 +250,38 @@ def test_existing_script_is_not_overwritten(remote, pbs_site, cred_file, monkeyp
 def test_default_script_path():
     assert submit.default_script_path("/in", now=0).startswith("/in/batch/emu_fetch_")
     assert submit.default_script_path("/in", now=0).endswith(".pbs")
+
+
+def test_only_the_job_summary_is_shown(remote, pbs_site, cred_file, answers, capsys):
+    # The full script goes to the file; the screen shows its #PBS lines,
+    # the command it runs, and how to see the rest (user, 2026-12-05)
+    # dir, samp, batch, one line, end of lines, don't save, walltime, path, don't submit
+    answers("", "1", "3", "-W group_list=g26113", "", "n", "0:20:00", "", "n")
+    assert cli.main(["inputs", "fetch"]) == 0
+    out = capsys.readouterr().out
+    (script,) = _scripts(pbs_site.root)
+    assert f"Wrote the job script {script}\n" in out
+    for line in ("  #PBS -l walltime=0:20:00", "  #PBS -l select=1:ncpus=40:model=cas_ait",
+                 "  #PBS -q long", "  #PBS -W group_list=g26113"):
+        assert line in out
+    assert ("  runs on a front end (pfe): " in out
+            and "emu inputs fetch --dir" in out and "--time-limit 10m" in out)
+    assert f"(To see the whole script: cat {script})" in out
+    # Not echoed: the fixed #PBS lines, the fallback loop, the end messages
+    assert "#PBS -N emu_fetch" not in out and "ssh_opts=" not in out
+    assert "Report how it ended" not in out
+    # The file still has all of it
+    text = script.read_text()
+    assert "#PBS -N emu_fetch" in text and "ssh_opts=" in text
+
+
+def test_summary_without_a_front_end_says_it_runs_on_the_node(remote, pbs_site, cred_file,
+                                                              monkeypatch, tmp_path, capsys):
+    site_json = pbs_site.root.parent.parent / "emu" / "site.json"
+    site = json.loads(site_json.read_text())
+    del site["batch"]["front_end"]
+    site_json.write_text(json.dumps(site))
+    monkeypatch.setattr(cli, "_interactive", lambda: False)
+    assert cli.main(["inputs", "fetch", "--all", "--mode", "batch", "--no-submit",
+                     "--script", str(tmp_path / "j.pbs")]) == 0
+    assert "  runs on the compute node: " in capsys.readouterr().out

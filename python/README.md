@@ -380,7 +380,9 @@ screen session and "here". It then:
    cleanly 30 minutes before it (`--time-limit`), so the job ends on its
    own terms;
 4. writes the job script to `<input dir>/batch/emu_fetch_<date>.pbs`
-   (or a path you give), where the job's output also goes, and shows it;
+   (or a path you give), where the job's output also goes, and shows its
+   `#PBS` lines and the download command it runs (the whole script is in
+   the file);
 5. submits it with `qsub` and prints the job ID, or prints the `qsub`
    command for later.
 

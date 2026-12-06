@@ -10,6 +10,7 @@ credentials from ~/.emu_cred, so it needs that file.
 """
 
 import os
+import shlex
 import shutil
 import subprocess
 import time
@@ -165,8 +166,15 @@ def prepare_job(args, fetch_args, root, site, guided, ask=None, out=print, cred_
     text = render_pbs(emu_command(), fetch_args, lines, walltime, os.path.dirname(path),
                       front_end=site.front_end, script_path=path)
     write_script(path, text)
-    out(f"\nWrote the job script {path}:\n")
-    out(text)
+
+    # Show what differs from job to job (the full script is in the file)
+    out(f"\nWrote the job script {path}")
+    for line in [f"-l walltime={walltime}"] + lines:
+        out(f"  #PBS {line}")
+    where = (f"on a front end ({site.front_end})" if site.front_end
+             else "on the compute node")
+    out(f"  runs {where}: {shlex.join(['emu'] + list(fetch_args) + ['--time-limit', time_limit_for(walltime)])}")
+    out(f"(To see the whole script: cat {shlex.quote(path)})\n")
 
     # Submit now?
     if not cred_ok:
