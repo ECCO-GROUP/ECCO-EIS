@@ -132,7 +132,7 @@ def typed(remote, monkeypatch):
 
 def test_typed_credentials_are_saved_on_yes(typed, tmp_path, answers, private_home, capsys):
     root = tmp_path / "inputs"
-    state = answers(str(root), "1", typed.username, typed.password, "", "")
+    state = answers(str(root), "1", "", typed.username, typed.password, "")
     assert cli.main(["inputs", "fetch"]) == 0
     assert state["prompts"][-1].startswith("Save these credentials in")
     path = private_home / ".emu_cred"
@@ -149,13 +149,13 @@ def test_typed_credentials_are_saved_on_yes(typed, tmp_path, answers, private_ho
 
 
 def test_typed_credentials_not_saved_on_no(typed, tmp_path, answers, private_home):
-    answers(str(tmp_path / "inputs"), "1", typed.username, typed.password, "", "n")
+    answers(str(tmp_path / "inputs"), "1", "", typed.username, typed.password, "n")
     assert cli.main(["inputs", "fetch"]) == 0
     assert not (private_home / ".emu_cred").exists()
 
 
 def test_rejected_credentials_are_not_offered(typed, tmp_path, answers, private_home):
-    state = answers(str(tmp_path / "inputs"), "1", typed.username, "wrong", "")
+    state = answers(str(tmp_path / "inputs"), "1", "", typed.username, "wrong")
     assert cli.main(["inputs", "fetch"]) == 2
     assert not any("Save these" in p for p in state["prompts"])
     assert not (private_home / ".emu_cred").exists()
@@ -173,7 +173,7 @@ def test_existing_file_is_never_replaced(typed, tmp_path, answers, private_home)
     path = private_home / ".emu_cred"
     path.write_text(f"setenv EMU_EARTHDATA_USER {typed.username}\n")
     path.chmod(0o600)
-    state = answers(str(tmp_path / "inputs"), "1", typed.password, "")
+    state = answers(str(tmp_path / "inputs"), "1", "", typed.password)
     assert cli.main(["inputs", "fetch"]) == 0
     assert not any("Save these" in p for p in state["prompts"])
     assert path.read_text() == f"setenv EMU_EARTHDATA_USER {typed.username}\n"

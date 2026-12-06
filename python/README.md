@@ -185,6 +185,8 @@ only by you, which the session deletes as it starts.
 | `--log-interval S` | seconds between lines in `fetch_progress.log` (default 60) |
 | `--time-limit T` | stop cleanly after `T` (e.g. `23h30m`, `90m`, `45s`), as Ctrl-C does; run again to continue (below) |
 | `--no-space-check` | start even if the space or quota check finds too little room |
+| `--mode now\|batch` | download here (default), or write a batch job (install with a batch system) |
+| `--pbs-directive L`, `--save-settings`, `--walltime`, `--script P`, `--submit`, `--no-submit` | batch job settings (see "As a PBS job") |
 | `--verify-only` | re-check files already on disk; no download (below) |
 | `--no-postprocess` | skip the Tracer Tool step after a `trc` fetch (below) |
 | `--user`, `--password` | credentials (see above) |
@@ -303,33 +305,41 @@ end reboots or the run is killed, start the same command again.
 
 ### As a PBS job
 
-`python/scripts/pbs_emu_fetch.sh` runs the download as a batch job. As
-with 1.2a's `pbs_input_setup.sh`, the job itself does no downloading: it
-runs `python/scripts/emu_fetch_pfe.sh` on `pfe` over `ssh`, which
-fetches until done or until a time limit just below the walltime, then
-stops cleanly (as Ctrl-C does). If the download isn't finished, submit
-the job again; it carries on where it stopped.
+With an install whose site has a batch system (`emu setup --batch pbs`),
+guided `emu inputs fetch` offers "Run it as a batch job" next to the
+screen session and "here". It then:
 
-1. Install `emu` on pfe with `pip install --user -e ./python`
-   (`emu_fetch_pfe.sh` looks for it in `~/.local/bin`).
-2. Put the credentials in `~/.emu_cred`, readable only by you
-   (`emu_fetch_pfe.sh` refuses the file otherwise):
+1. at NAS, notes that the job does no downloading itself: it holds a
+   connection while the download runs on a front end, and a whole node is
+   charged for the job's run time (a screen session on pfe costs nothing);
+2. shows the site's `#PBS` lines (from `emu setup`) and any of your own
+   saved in `~/.emu/settings.json`, asks for more (e.g.
+   `-W group_list=g12345`), and offers to save them for later jobs;
+3. asks for the walltime (default: the site's); the download stops
+   cleanly 30 minutes before it (`--time-limit`), so the job ends on its
+   own terms;
+4. writes the job script to `<input dir>/batch/emu_fetch_<date>.pbs`
+   (or a path you give), where the job's output also goes, and shows it;
+5. submits it with `qsub` and prints the job ID, or prints the `qsub`
+   command for later.
 
-       setenv EMU_EARTHDATA_USER <Earthdata username>
-       setenv EMU_WEBDAV_PASSWORD <ECCO Drive WebDAV password>
+The job reads the credentials from `~/.emu_cred`; if you have none,
+guided mode asks for them, checks them and offers to save the file first.
+With a front end set (`--front-end pfe` in `emu setup`), the job runs the
+download on a front end over `ssh`. NAS's balancer behind `ssh pfe` has
+handed out front ends compute nodes can't reach, so the job tries the
+balancer's choice, then the other front ends in `/etc/ballastrc`, and
+logs the one it uses. If the download isn't finished when the job ends,
+submit the same script again; it carries on where it stopped.
 
-   then `chmod 600 ~/.emu_cred`.
-3. Copy `pbs_emu_fetch.sh`, edit its settings (`emu_repo`,
-   `emu_input_dir`, `fetch_args`, `limit`) and the `#PBS` lines for your
-   group and queue, and submit it with `qsub pbs_emu_fetch.sh`.
+The same without questions:
+
+    emu inputs fetch --all --mode batch --pbs-directive '-W group_list=g12345' \
+        [--save-settings] [--walltime 24:00:00] [--script PATH] [--submit | --no-submit]
 
 The job's output file shows how it ended (exit status 0: all files in
-place; 1: not finished, submit again; 2: setup problem). `pfe` stands for
-several front ends, so consecutive jobs may run on different ones. NAS's
-balancer behind `ssh pfe` can pick a front end that compute nodes cannot
-reach, so the job tries the balancer's choice and then the other front
-ends listed in `/etc/ballastrc`, and logs the one it uses. If a
-job is killed before it stops itself (e.g. by `qdel`), it can leave
+place; 1: not finished, submit again; 2: setup problem). If a job is
+killed before it stops itself (e.g. by `qdel`), it can leave
 `.emu_fetch.lock` behind, and a fetch on a different front end then
 refuses to start. Once you are sure no fetch is running, delete
 `.emu_fetch.lock` in the input directory.

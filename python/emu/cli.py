@@ -23,6 +23,7 @@ from emu.inputs.fetch import (EXIT_FAILURES, EXIT_OK, FAILURES_FILE, POSTPROCESS
                               POSTPROCESS_LOG, STATE_FILE, parse_duration, VERIFY_FAILURES_FILE, postprocess,
                               fetch, verify)
 from emu.inputs import session
+from emu.inputs.submit import SubmitError, prepare_job, submit
 from emu.inputs.progress import PROGRESS_LOG
 from emu.inputs.manifest import UnknownToolError, parse_inventory, select_entries, to_url
 from emu.inputs.state import FetchState, LockHeldError
@@ -146,6 +147,24 @@ def build_parser(guided=False):
     fetch_p.add_argument("--time-limit", type=_duration, metavar="DURATION",
                          help="stop cleanly after this long, as Ctrl-C does (e.g. 23h30m, "
                               "90m, 45s); run again to continue")
+    fetch_p.add_argument("--mode", choices=["now", "batch"],
+                         help="download now, here (default), or write and submit a batch job "
+                              "(needs an install with a batch system)")
+    fetch_p.add_argument("--script", metavar="PATH",
+                         help="batch: where to write the job script "
+                              "(default: <input dir>/batch/emu_fetch_<date>.pbs)")
+    fetch_p.add_argument("--pbs-directive", action="append", metavar="LINE",
+                         help="batch: a #PBS line of your own, e.g. '-W group_list=g12345' "
+                              "(repeatable)")
+    fetch_p.add_argument("--save-settings", action="store_true",
+                         help="batch: keep the --pbs-directive lines in ~/.emu/settings.json")
+    fetch_p.add_argument("--walltime", metavar="HH:MM:SS",
+                         help="batch: the job's walltime (default: the site's)")
+    submit_g = fetch_p.add_mutually_exclusive_group()
+    submit_g.add_argument("--submit", dest="submit", action="store_true", default=None,
+                          help="batch: submit the job with qsub")
+    submit_g.add_argument("--no-submit", dest="submit", action="store_false",
+                          help="batch: only write the job script")
     fetch_p.add_argument("--no-space-check", action="store_true",
                          help="start even if the space or quota check finds too little room")
     fetch_p.add_argument("--verify-only", action="store_true",
@@ -409,10 +428,11 @@ def status_command(args, root):
     return shlex.join(parts)
 
 
-def ask_where_to_run(args, selected, root):
+def ask_where_to_run(args, selected, root, batch=False):
     """Guided mode: say how long the download may take and ask where to
     run it. Return "session" (a screen/tmux session), "here" (this
-    terminal) or None (don't start).
+    terminal), "batch" (a batch job; offered only if `batch`) or None
+    (don't start).
     """
     # Bytes still to fetch: the selection minus files already recorded
     remaining = sum(e.size for e in remaining_files(selected, root))
@@ -423,7 +443,7 @@ def ask_where_to_run(args, selected, root):
           f"{session.format_duration(seconds)} at {session.ESTIMATE_RATE / 1e6:.0f} MB/s.")
 
     # Already in a screen/tmux session, or a short download: just confirm
-    if inside or seconds < session.LONG_DOWNLOAD_SECONDS or kind is None:
+    if not batch and (inside or seconds < session.LONG_DOWNLOAD_SECONDS or kind is None):
         if inside:
             print(f"You are in a {inside} session: you can leave it running with "
                   f"{session.KINDS[inside]['detach']} and log off.")
@@ -437,20 +457,70 @@ def ask_where_to_run(args, selected, root):
         answer = input("Start downloading now? [Y/n] > ").strip().lower()
         return "here" if answer in ("", "y", "yes") else None
 
-    # A long download outside any session: recommend one
-    print(f"In this terminal it stops if you log off or lose the connection.\n"
-          f"  1) Start it in a {kind} session (recommended): you can log off and come back\n"
-          f"  2) Start it here, in this terminal\n"
-          f"  0) Don't start now")
+    # Choices: a screen session (if there's a program for it and we're not
+    # in one), here, a batch job (if the site has one), or not now
+    choices = []
+    if kind and not inside:
+        choices.append(("session", f"Start it in a {kind} session (recommended): you can log "
+                                   "off and come back"))
+    choices.append(("here", "Start it here, in this terminal"
+                    + (f" (you are in a {inside} session)" if inside else "")))
+    if batch:
+        choices.append(("batch", "Run it as a batch job (written for you; you can submit it "
+                                 "now or later)"))
+    print("In this terminal it stops if you log off or lose the connection."
+          if not inside else "Where should it run?")
+    for number, (_, text) in enumerate(choices, 1):
+        print(f"  {number}) {text}")
+    print("  0) Don't start now")
     while True:
-        answer = input("Choice [1] > ").strip()
-        if answer in ("", "1"):
-            return "session"
-        if answer == "2":
-            return "here"
+        answer = input("Choice [1] > ").strip() or "1"
         if answer == "0":
             return None
-        print("  Please enter 1, 2 or 0.")
+        if answer.isdigit() and 1 <= int(answer) <= len(choices):
+            return choices[int(answer) - 1][0]
+        print(f"  Please enter 1-{len(choices)} or 0.")
+
+
+def run_as_batch(args, release, root, site, guided):
+    """Write the batch job for this fetch and submit it (or say how).
+    The job reads ~/.emu_cred, so in guided mode a missing file is
+    offered first: the credentials are asked, checked and saved.
+    """
+    # The job's credentials: ~/.emu_cred (offer to create it, guided)
+    path = cred_file_path()
+    cred_ok = os.path.exists(path)
+    try:
+        if cred_ok:
+            read_cred_file(path)  # refuses a file others can read
+        elif guided:
+            print(f"The job reads your credentials from {path}, which doesn't exist yet.")
+            auth = get_credentials(args)
+            _, problem = connect(release, auth)
+            if problem:
+                print(f"emu: {problem}", file=sys.stderr)
+                return EXIT_USAGE
+            offer_to_save_credentials(auth)
+            cred_ok = os.path.exists(path)
+    except CredentialsError as error:
+        print(f"emu: {error}", file=sys.stderr)
+        return EXIT_USAGE
+
+    # Write the script; submit it now, or say how
+    try:
+        script, now = prepare_job(args, release.name, root, site, guided, cred_ok=cred_ok)
+        if not now:
+            if cred_ok:
+                print(f"\nNot submitted. To submit it:\n  qsub {script}")
+            return EXIT_OK
+        job = submit(script)
+    except (SubmitError, ValueError) as error:
+        print(f"emu: {error}", file=sys.stderr)
+        return EXIT_USAGE
+    print(f"\nSubmitted job {job}. The job's output goes to {os.path.dirname(script)}/.")
+    print(f"To check progress:  {status_command(args, root)}")
+    print(f"If it ends before the download is finished, submit it again:  qsub {script}")
+    return EXIT_OK
 
 
 def run_in_session(args, selected, root, auth):
@@ -736,21 +806,30 @@ def run_fetch(args):
     if args.verify_only:
         return run_verify(args, selected, guided)
 
+    # A batch job needs an install whose site has a batch system
+    root = os.path.abspath(args.dir)
+    site = load_site()
+    has_batch = site is not None and site.batch_system == "pbs"
+    if args.mode == "batch" and not has_batch:
+        print("emu: --mode batch needs an EMU install whose site settings have a batch "
+              "system (`emu setup --batch pbs`)", file=sys.stderr)
+        return EXIT_USAGE
+    where = "batch" if args.mode == "batch" else "here"
+    if guided and args.mode is None:
+        print(f"\nThis is the same as running:\n  {built_command(args)}\n"
+              "(Use that command to rerun.)\n")
+        where = ask_where_to_run(args, selected, root, batch=has_batch)
+        if where is None:
+            print("Not started.")
+            return EXIT_OK
+    if where == "batch":
+        return run_as_batch(args, release, root, site, guided)
+
     try:
         auth = get_credentials(args)
     except CredentialsError as error:
         print(f"\nemu: {error}", file=sys.stderr)
         return EXIT_USAGE
-
-    root = os.path.abspath(args.dir)
-    where = "here"
-    if guided:
-        print(f"\nThis is the same as running:\n  {built_command(args)}\n"
-              "(Use that command to rerun.)\n")
-        where = ask_where_to_run(args, selected, root)
-        if where is None:
-            print("Not started.")
-            return EXIT_OK
     opener, problem = connect(release, auth)
     if problem:
         print(f"emu: {problem}", file=sys.stderr)

@@ -222,7 +222,7 @@ def test_long_download_not_started(remote, tmp_path, answers, long_download, cap
     answers(str(root), "1", "x", "0")  # an invalid answer is asked again
     assert cli.main(["inputs", "fetch"] + _creds(remote)) == 0
     out = capsys.readouterr().out
-    assert "Please enter 1, 2 or 0." in out and "Not started" in out
+    assert "Please enter 1-2 or 0." in out and "Not started" in out
     assert long_download == [] and remote.requests == []
 
 
