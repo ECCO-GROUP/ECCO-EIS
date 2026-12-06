@@ -111,14 +111,16 @@ def parse_site(data, path):
     if system not in BATCH_SYSTEMS:
         raise bad("batch.system", f"must be one of {', '.join(BATCH_SYSTEMS)}, not {system!r}")
     directives = batch.get("directives", [])
-    if not _string_list(directives):
-        raise bad("batch.directives", 'must be a list of lines, e.g. ["-q long"]')
+    if not _string_list(directives) or any("\n" in d or "\r" in d for d in directives):
+        raise bad("batch.directives", 'must be a list of one-line entries, e.g. ["-q long"]')
     walltime = batch.get("walltime")
     if walltime is not None and not (isinstance(walltime, str) and WALLTIME.match(walltime)):
         raise bad("batch.walltime", f"must be HH:MM:SS, not {walltime!r}")
     front_end = batch.get("front_end")
-    if front_end is not None and not isinstance(front_end, str):
-        raise bad("batch.front_end", "must be a host name (text)")
+    if front_end is not None and not (isinstance(front_end, str)
+                                      and re.fullmatch(r"[A-Za-z0-9._-]+", front_end)):
+        raise bad("batch.front_end", f"must be a host name (letters, digits, . _ -), "
+                                     f"not {front_end!r}")
 
     return Site(path, root, python=python, batch_system=system, directives=directives,
                 walltime=walltime, front_end=front_end)
@@ -141,7 +143,8 @@ def load_personal(home=None):
     pbs = data.get("pbs", {})
     if not isinstance(pbs, dict):
         raise SettingsError(f"{path}: pbs must be a JSON object ({{...}})")
-    if not _string_list(pbs.get("directives", [])):
+    if not _string_list(pbs.get("directives", [])) or \
+            any("\n" in d for d in pbs.get("directives", [])):
         raise SettingsError(f'{path}: pbs.directives must be a list of lines, '
                             'e.g. ["-W group_list=g12345"]')
     return data
@@ -153,6 +156,9 @@ def save_personal(updates, home=None):
     """
     path = personal_path(home)
     directory = os.path.dirname(path)
+    if os.path.exists(directory) and not os.path.isdir(directory):
+        raise SettingsError(f"{directory} exists and is not a directory; can't keep "
+                            "settings in ~/.emu")
 
     # The directory: created (or tightened) to mode 700
     os.makedirs(directory, mode=0o700, exist_ok=True)

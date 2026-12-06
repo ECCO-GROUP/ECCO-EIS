@@ -11,6 +11,7 @@ credential, connection or lock errors.
 import argparse
 import base64
 import os
+import pwd
 import shlex
 import shutil
 import sys
@@ -234,7 +235,11 @@ def read_cred_file(path):
         raise CredentialsError(f"{path} is readable by others; it holds your password, so "
                                f"emu won't use it until you run: chmod 600 {path}")
     found = {}
-    with open(path) as f:
+    try:
+        f = open(path)
+    except OSError as error:
+        raise CredentialsError(f"Can't read {path}: {error.strerror}") from None
+    with f:
         for number, line in enumerate(f, 1):
             text = line.strip()
             if not text or text.startswith("#"):
@@ -508,14 +513,29 @@ def run_as_batch(args, release, root, site, guided):
 
     # Write the script; submit it now, or say how
     try:
-        script, now = prepare_job(args, release.name, root, site, guided, cred_ok=cred_ok)
+        if args.time_limit:
+            print(f"Note: --time-limit is set from the walltime in a batch job "
+                  f"(--time-limit {args.time_limit} is not used).")
+        # The job's fetch: every option given here, with the absolute
+        # directory and the release named, but its own --time-limit
+        args.dir = root
+        fetch_args = built_args(args)
+        if "--time-limit" in fetch_args:
+            i = fetch_args.index("--time-limit")
+            del fetch_args[i:i + 2]
+        if "--release" not in fetch_args:
+            fetch_args += ["--release", release.name]
+        script, now = prepare_job(args, fetch_args, root, site, guided, cred_ok=cred_ok)
         if not now:
             if cred_ok:
                 print(f"\nNot submitted. To submit it:\n  qsub {script}")
             return EXIT_OK
         job = submit(script)
-    except (SubmitError, ValueError) as error:
+    except (SubmitError, SettingsError, ValueError) as error:
         print(f"emu: {error}", file=sys.stderr)
+        return EXIT_USAGE
+    except OSError as error:
+        print(f"emu: {error.filename or 'a file'}: {error.strerror}", file=sys.stderr)
         return EXIT_USAGE
     print(f"\nSubmitted job {job}. The job's output goes to {os.path.dirname(script)}/.")
     print(f"To check progress:  {status_command(args, root)}")
@@ -532,11 +552,17 @@ def run_in_session(args, selected, root, auth):
     host = session.hostname()
     lines = session.instructions(kind, name, host, status_command(args, root))
 
-    # The command the session runs: this same emu, with every answer as an option
-    package_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    command = [sys.executable, "-c",
-               f"import sys; sys.path.insert(0, {package_dir!r}); "
-               "from emu.cli import main; sys.exit(main())"] + built_args(args)
+    # The command the session runs: the install's bin/emu (which sets
+    # EMU_HOME and isolates Python), else this same emu, with every answer
+    # as an option
+    home = os.environ.get("EMU_HOME")
+    if home:
+        command = [os.path.join(home, "bin", "emu")] + built_args(args)
+    else:
+        package_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        command = [sys.executable, "-I", "-c",
+                   f"import sys; sys.path.insert(0, {package_dir!r}); "
+                   "from emu.cli import main; sys.exit(main())"] + built_args(args)
     cred_dir = session.write_credentials(auth, ENV_USER, ENV_PASSWORD)
     try:
         script = session.inner_script(cred_dir, command, kind, lines, built_command(args))
@@ -629,6 +655,11 @@ def check_location(root, selected, space=True):
     """
     result = checks.check_writable(root)
     if result.level == checks.PROBLEM:
+        # Someone else's (shared) input directory: say who can fetch into it
+        owner = checks.owner_name(checks.nearest_existing(root))
+        if owner != pwd.getpwuid(os.getuid()).pw_name:
+            return checks.PROBLEM, [f"{result.message} Ask {owner} to fetch the missing "
+                                    "inputs, or use a directory of your own (--dir)."]
         return checks.PROBLEM, [result.message]
     if not space:
         return checks.OK, []
@@ -918,11 +949,20 @@ def main(argv=None):
                 return EXIT_USAGE
         return run_setup(args)
     if args.inputs_command == "fetch":
+        # umask 022 for the whole command, so everything it creates in a
+        # shared input directory (directories, logs, job scripts as well
+        # as the inputs) is readable by other users
+        old_umask = os.umask(0o022)
         try:
             return run_fetch(args)
         except KeyboardInterrupt:
             print("\nemu: interrupted", file=sys.stderr)
             return EXIT_FAILURES
+        except EOFError:
+            print("\nemu: no answer (end of input); nothing started", file=sys.stderr)
+            return EXIT_USAGE
+        finally:
+            os.umask(old_umask)
     if args.inputs_command == "status":
         return run_status(args)
     parser._inputs_parser.print_help()

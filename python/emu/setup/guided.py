@@ -17,7 +17,7 @@ import os
 import shlex
 import shutil
 
-from emu.settings import SITE_FILE, WALLTIME
+from emu.settings import SITE_FILE, WALLTIME, SettingsError
 from emu.setup import checks, install, record
 
 BALLASTRC = "/etc/ballastrc"
@@ -62,7 +62,7 @@ def detect_front_end(path=BALLASTRC):
         return None
 
 
-def ask_prefix(ask, out, default):
+def ask_prefix(ask, out, default, source):
     """The install directory: new, empty, or an existing install."""
     while True:
         path = os.path.abspath(os.path.expanduser(
@@ -75,6 +75,11 @@ def ask_prefix(ask, out, default):
         result = checks.check_writable(path)
         if result.level == checks.PROBLEM:
             out(f"  {result.message} Choose another directory.")
+            continue
+        # Room for the program files (an update keeps both copies a moment)
+        space = checks.check_space(path, *(2 * n for n in install.tree_size(source)))
+        if space.level == checks.PROBLEM:
+            out(f"  {space.message} Choose another directory.")
             continue
         return path
 
@@ -212,13 +217,18 @@ def ask_setup(args, ask=None, out=print):
 
     # Install directory, and whether it is an update
     if args.prefix is None:
-        args.prefix = ask_prefix(ask, out, os.path.join(os.path.dirname(source), "emu"))
+        args.prefix = ask_prefix(ask, out, os.path.join(os.path.dirname(source), "emu"), source)
     args.prefix = os.path.abspath(args.prefix)
     site_path = os.path.join(args.prefix, SITE_FILE)
     existing = None
     if os.path.exists(site_path):
-        with open(site_path) as f:
-            existing = json.load(f)
+        try:
+            with open(site_path) as f:
+                existing = json.load(f)
+        except (OSError, json.JSONDecodeError) as error:
+            raise SettingsError(f"Can't read {site_path}: {error}") from None
+        if not isinstance(existing, dict):
+            raise SettingsError(f"{site_path} must be a JSON object ({{...}})")
         out(f"\n{args.prefix} is an EMU install: it will be updated.")
         show_site(out, existing, site_path)
         if _yes(ask, "Keep these settings?"):

@@ -89,12 +89,15 @@ def ask_script_path(ask, out, default):
 
 def write_script(path, text):
     """Write the job script (readable by all, runnable), creating its directory."""
-    os.makedirs(os.path.dirname(path), exist_ok=True)
     if os.path.exists(path):
         raise SubmitError(f"{path} already exists; choose another name")
-    with open(path, "w") as f:
-        f.write(text)
-    os.chmod(path, 0o755)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "x") as f:
+            f.write(text)
+        os.chmod(path, 0o755)
+    except OSError as error:
+        raise SubmitError(f"Can't write {path}: {error.strerror}") from None
 
 
 def submit(path, run=subprocess.run, which=shutil.which):
@@ -109,7 +112,7 @@ def submit(path, run=subprocess.run, which=shutil.which):
     return result.stdout.strip()
 
 
-def prepare_job(args, release_name, root, site, guided, ask=None, out=print, cred_ok=True):
+def prepare_job(args, fetch_args, root, site, guided, ask=None, out=print, cred_ok=True):
     """Build the job: ask (guided) or take from options the personal
     lines, walltime and script path; write the script; return its path
     and whether to submit it.
@@ -126,10 +129,16 @@ def prepare_job(args, release_name, root, site, guided, ask=None, out=print, cre
         extra, save = ask_personal_lines(ask, out, site, personal)
     else:
         extra, save = list(args.pbs_directive or []), args.save_settings
+    for line in extra:
+        if "\n" in line or "\r" in line:
+            raise SubmitError(f"a #PBS line must be one line: {line!r}")
     if save and extra:
         saved = personal.get("pbs", {}).get("directives", [])
         merged = saved + [line for line in extra if line not in saved]
-        save_personal({"pbs": dict(personal.get("pbs", {}), directives=merged)})
+        try:
+            save_personal({"pbs": dict(personal.get("pbs", {}), directives=merged)})
+        except OSError as error:
+            raise SubmitError(f"Can't save ~/.emu/settings.json: {error.strerror}") from None
         personal = load_personal()
         out("Saved in ~/.emu/settings.json.")
     lines = pbs_directives(site, personal)
@@ -153,9 +162,6 @@ def prepare_job(args, release_name, root, site, guided, ask=None, out=print, cre
     if guided and not args.script:
         path = ask_script_path(ask, out, path)
     path = os.path.abspath(path)
-    fetch_args = ["inputs", "fetch", "--dir", root] + \
-        (["--all"] if args.all else ["--tools", ",".join(args.tools)]) + \
-        ["--release", release_name]
     text = render_pbs(emu_command(), fetch_args, lines, walltime, os.path.dirname(path),
                       front_end=site.front_end, script_path=path)
     write_script(path, text)

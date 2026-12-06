@@ -85,4 +85,5 @@ def append_record(path, action, user, host, version, releases, prefix, python, s
         os.write(fd, line.encode())
     finally:
         os.close(fd)
-    os.chmod(path, 0o644)
+    if os.stat(path).st_uid == os.getuid():  # another maintainer's file: leave its mode
+        os.chmod(path, 0o644)

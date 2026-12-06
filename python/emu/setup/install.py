@@ -30,6 +30,7 @@ import socket
 import subprocess
 import sys
 
+from emu.inputs.fetch import LOCK_FILE
 from emu.inputs.manifest import parse_inventory
 from emu.settings import SITE_FILE, SettingsError, parse_site
 from emu.setup import checks, record
@@ -151,14 +152,19 @@ def open_to_all(top):
     """chmod -R a+rX: everything readable, directories and executables
     enterable/runnable, by everyone (write permissions unchanged).
     """
+    uid = os.getuid()
+
     def widen(path):
-        mode = os.lstat(path).st_mode
+        # Only files this user owns and that still lack the bits (another
+        # maintainer's files can't be chmodded, and needn't be)
+        st = os.lstat(path)
         if os.path.islink(path):
             return
         extra = 0o444
-        if os.path.isdir(path) or mode & 0o111:
+        if os.path.isdir(path) or st.st_mode & 0o111:
             extra |= 0o111
-        os.chmod(path, mode | extra)
+        if st.st_mode & extra != extra and st.st_uid == uid:
+            os.chmod(path, st.st_mode | extra)
     widen(top)
     for directory, subdirs, files in os.walk(top):
         for name in subdirs + files:
@@ -177,6 +183,33 @@ def make_input_dirs(inputs_root, release_names):
             os.chmod(path, 0o755)
             created.append(path)
     return created
+
+
+def running_fetches(inputs_root):
+    """(directory, pid, host) for each fetch lock under the inputs root
+    that may still be live: on this host only if its process exists; a
+    lock from another host can't be checked, so it counts.
+    """
+    found = []
+    try:
+        names = sorted(os.listdir(inputs_root))
+    except OSError:
+        return found
+    for name in names:
+        lock = os.path.join(inputs_root, name, LOCK_FILE)
+        try:
+            with open(lock) as f:
+                holder = json.load(f)
+        except (OSError, ValueError):
+            continue
+        pid, host = holder.get("pid"), holder.get("host")
+        if host == socket.gethostname():
+            try:
+                os.kill(int(pid), 0)
+            except (OSError, TypeError, ValueError):
+                continue  # no such process: a stale lock
+        found.append((os.path.join(inputs_root, name), pid, host))
+    return found
 
 
 # ---- site settings ----
@@ -244,6 +277,12 @@ def run_setup(args, out=print, err=None):
     except (SetupError, SettingsError, record.VersionError) as error:
         err(f"emu setup: {error}")
         return 2
+    except OSError as error:
+        err(f"emu setup: {error.filename or 'a file'}: {error.strerror}")
+        return 2
+    except (ValueError, KeyError) as error:
+        err(f"emu setup: a release definition in the source is malformed: {error}")
+        return 2
     return 0
 
 
@@ -266,6 +305,8 @@ def _setup(args, out):
                 existing = json.load(f)
             except json.JSONDecodeError as error:
                 raise SettingsError(f"{site_path} is not valid JSON: {error}") from None
+        if not isinstance(existing, dict):
+            raise SettingsError(f"{site_path} must be a JSON object ({{...}})")
     elif args.inputs_root is None:
         raise SetupError("give the directory for input files with --inputs-root")
 
@@ -311,6 +352,18 @@ def _setup(args, out):
     else:
         out(f"Installing EMU {version.version} in {prefix}.")
 
+    # A fetch running from this install would have its code swapped
+    # underneath it: say so (and stop, without questions)
+    if updating:
+        running = running_fetches(inputs_root)
+        if running:
+            listed = "; ".join(f"{d} (pid {pid} on {host})" for d, pid, host in running)
+            if args.yes:
+                raise SetupError(f"a fetch may be running from this install: {listed}. Wait "
+                                 "for it to end (or stop it), then update.")
+            out(f"Warning: a fetch may be running from this install: {listed}. Updating "
+                "now may make it fail; it can be started again afterwards.")
+
     # Unpack the new copy beside the old one; on failure the old one stays
     os.makedirs(prefix, exist_ok=True)
     tree = os.path.join(prefix, TREE)
@@ -340,17 +393,17 @@ def _setup(args, out):
     os.makedirs(os.path.join(prefix, "bin"), exist_ok=True)
     _write_file(os.path.join(prefix, "bin", "emu"), wrapper_text(prefix, site["python"]), 0o755)
     _write_file(site_path, json.dumps(site, indent=2) + "\n", 0o644)
-    open_to_all(prefix)
 
-    # The inputs root: only directories created here are opened up
-    created = make_input_dirs(inputs_root, list(releases))
-
-    # The install record
+    # The install record (before anything that could still fail)
     record.append_record(
         os.path.join(prefix, RECORD_FILE), action="update" if updating else "install",
         user=pwd.getpwuid(os.getuid()).pw_name, host=socket.gethostname(),
         version=version.version, releases=list(releases), prefix=prefix,
         python=f"{py_version} ({site['python']})", source=source)
+    open_to_all(prefix)
+
+    # The inputs root: only directories created here are opened up
+    created = make_input_dirs(inputs_root, list(releases))
 
     # How users get at it, and anything that still blocks them
     out(f"Done: EMU {version.version} is installed in {prefix}.")
