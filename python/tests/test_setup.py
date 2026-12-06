@@ -86,11 +86,11 @@ def test_install_is_readable_by_all(source_repo, paths):
 def test_pbs_site_settings(source_repo, paths):
     prefix, inputs_root = paths
     assert _setup(source_repo, prefix, inputs_root, "--batch", "pbs",
-                  "--pbs-directive", "-l select=1:ncpus=40:model=sky_ele",
+                  "--pbs-directive", "-l select=1:ncpus=40:model=cas_ait",
                   "--pbs-directive", "-q long", "--walltime", "24:00:00",
                   "--front-end", "pfe") == 0
     assert json.loads((prefix / "site.json").read_text())["batch"] == {
-        "system": "pbs", "directives": ["-l select=1:ncpus=40:model=sky_ele", "-q long"],
+        "system": "pbs", "directives": ["-l select=1:ncpus=40:model=cas_ait", "-q long"],
         "walltime": "24:00:00", "front_end": "pfe"}
 
 
@@ -315,7 +315,7 @@ def _guided(source, *extra):
 def test_guided_questions_in_order(source_repo, paths, ask, capsys):
     prefix, inputs_root = paths
     state = ask(str(prefix), str(inputs_root), "1",                 # prefix, inputs, PBS
-                "-l select=1:ncpus=40:model=sky_ele", "#PBS -q long", "",
+                "-l select=1:ncpus=40:model=cas_ait", "#PBS -q long", "",
                 "", "pfe", "")                                      # walltime, front end, go
     assert _guided(source_repo) == 0
     prompts = state["prompts"]
@@ -332,7 +332,7 @@ def test_guided_questions_in_order(source_repo, paths, ask, capsys):
     assert "--pbs-directive '-q long'" in out and "--front-end pfe --yes" in out
     site = json.loads((prefix / "site.json").read_text())
     assert site["batch"] == {"system": "pbs", "walltime": "24:00:00", "front_end": "pfe",
-                             "directives": ["-l select=1:ncpus=40:model=sky_ele", "-q long"]}
+                             "directives": ["-l select=1:ncpus=40:model=cas_ait", "-q long"]}
 
 
 def test_guided_no_batch_asks_no_pbs_questions(source_repo, paths, ask):

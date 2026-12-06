@@ -122,7 +122,7 @@ def ask_directives(ask, out, current):
     an empty line finishes (keeping current lines if none are entered).
     """
     out("#PBS lines every user's jobs get (system settings, e.g. "
-        "-l select=1:ncpus=40:model=sky_ele, -q long).\n"
+        "-l select=1:ncpus=40:model=cas_ait, -q long).\n"
         "Personal ones such as -W group_list=... are asked of each user later, not here.")
     if current:
         out("Current lines:\n" + "\n".join(f"  #PBS {line}" for line in current))

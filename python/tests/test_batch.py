@@ -14,7 +14,7 @@ from emu.inputs import batch
 EMU = "/nobackup/me/emu/bin/emu"
 FETCH = ["inputs", "fetch", "--dir", "/nobackup/me/emu_inputs/v4r4-llc90-flux", "--all",
          "--release", "v4r4-llc90-flux"]
-SYSTEM = ["-l select=1:ncpus=40:model=sky_ele", "-q long"]
+SYSTEM = ["-l select=1:ncpus=40:model=cas_ait", "-q long"]
 PERSONAL = ["-W group_list=g26113"]
 
 pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
@@ -36,7 +36,7 @@ def test_pbs_lines_in_order(tmp_path):
     assert text.startswith("#!/bin/bash\n")
     assert _directives(text) == [
         "-S /bin/bash", "-N emu_fetch", "-j oe", f"-o {tmp_path / 'batch'}/",
-        "-l walltime=24:00:00", "-l select=1:ncpus=40:model=sky_ele", "-q long",
+        "-l walltime=24:00:00", "-l select=1:ncpus=40:model=cas_ait", "-q long",
         "-W group_list=g26113"]
 
 

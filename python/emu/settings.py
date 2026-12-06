@@ -8,7 +8,7 @@ settings, and works as before.
     {"inputs_root": "/nobackup/me/emu_inputs",
      "python": "/usr/bin/python3",
      "batch": {"system": "pbs",
-               "directives": ["-l select=1:ncpus=40:model=sky_ele", "-q long"],
+               "directives": ["-l select=1:ncpus=40:model=cas_ait", "-q long"],
                "walltime": "24:00:00",
                "front_end": "pfe"}}
 

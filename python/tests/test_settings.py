@@ -12,7 +12,7 @@ SITE = {
     "inputs_root": "/nobackup/me/emu_inputs",
     "python": "/usr/bin/python3",
     "batch": {"system": "pbs",
-              "directives": ["-l select=1:ncpus=40:model=sky_ele", "-q long"],
+              "directives": ["-l select=1:ncpus=40:model=cas_ait", "-q long"],
               "walltime": "24:00:00",
               "front_end": "pfe"},
 }
@@ -39,7 +39,7 @@ def test_site_settings_read(tmp_path):
     assert site.inputs_root == "/nobackup/me/emu_inputs"
     assert site.python == "/usr/bin/python3"
     assert site.batch_system == "pbs"
-    assert site.directives == ["-l select=1:ncpus=40:model=sky_ele", "-q long"]
+    assert site.directives == ["-l select=1:ncpus=40:model=cas_ait", "-q long"]
     assert site.walltime == "24:00:00"
     assert site.front_end == "pfe"
 
@@ -148,6 +148,6 @@ def test_pbs_directives_system_then_personal_without_duplicates(tmp_path):
     site = settings.load_site(_install(tmp_path, SITE))
     personal = {"pbs": {"directives": ["-W group_list=g26113", "-q long"]}}
     assert settings.pbs_directives(site, personal) == [
-        "-l select=1:ncpus=40:model=sky_ele", "-q long", "-W group_list=g26113"]
+        "-l select=1:ncpus=40:model=cas_ait", "-q long", "-W group_list=g26113"]
     assert settings.pbs_directives(None, {}) == []
     assert settings.pbs_directives(site, {}) == SITE["batch"]["directives"]
