@@ -15,6 +15,33 @@ echo "Compiling MITgcm for EMU (singularity) ... "
 echo " "
 
 # ----------------------------------------
+# Options (all optional; without them the script works as before):
+#   --src DIR        EMU source tree (DIR/emu/emu_input/nproc/<N>/SIZE.h);
+#                    default: the tree this script is in
+#   --build DIR      where MITgcm is downloaded and compiled; default: <src>/WORKDIR
+#   --out DIR        where executables go (DIR/<nproc>/); default: <src>/emu/exe/nproc
+#   --no-copy-input  don't copy namelist, namelist_offline_ptracer, scripts
+#                    into <src> (step 6)
+# Environment: EMU_CONFIG_COMMIT, the ECCO-v4-Configurations commit to
+# build (default f1815e0, the flux-forced code emu.sif was built from);
+# EMU_TAF_DIR, where <nproc>/ad_taf_output.f is (default /opt/nproc).
+src_dir=
+build_dir=
+out_dir_nproc=
+copy_input=1
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --src) src_dir=$2; shift 2 ;;
+        --build) build_dir=$2; shift 2 ;;
+        --out) out_dir_nproc=$2; shift 2 ;;
+        --no-copy-input) copy_input=0; shift ;;
+        *) echo "emu_compile_mdl.sh: unknown option $1" >&2; exit 2 ;;
+    esac
+done
+config_commit=${EMU_CONFIG_COMMIT:-f1815e0}
+taf_dir=${EMU_TAF_DIR:-/opt/nproc}
+
+# ----------------------------------------
 # ID path to EMU tools
 
 # Get the full path name of this script (located in emu/singularity) 
@@ -25,6 +52,11 @@ singularity_dir=$(dirname "$script_path")
 
 # Get the parent directory of emudir (full path to parent directory of emu)
 emu_dir=$(dirname "$(dirname "$singularity_dir")")
+if [ -n "$src_dir" ]; then
+    emu_dir=$(readlink -f "$src_dir")
+fi
+build_dir=${build_dir:-${emu_dir}/WORKDIR}
+out_dir_nproc=${out_dir_nproc:-${emu_dir}/emu/exe/nproc}
 
 cd $emu_dir
 
@@ -62,20 +94,20 @@ else
 fi
 
 # Make directory for executables
-exedir=${emu_dir}/emu/exe/nproc/${emu_nproc}
+exedir=${out_dir_nproc}/${emu_nproc}
 if [ ! -d "$exedir" ]; then
     mkdir -p $exedir
 fi
 exedir=$(readlink -f "$exedir")
 
-# 0) Test if WORKDIR already exists. If so, skip downloading.
+# 0) Test if the build directory already exists. If so, skip downloading.
 new_compilation=1
-if [ ! -d WORKDIR ]; then
+if [ ! -d "$build_dir" ]; then
     new_compilation=0
 
 # 1) Make temporary directory for code download and compilation
-    mkdir WORKDIR
-    cd WORKDIR
+    mkdir -p "$build_dir"
+    cd "$build_dir"
 
 # 2) Download MITgcm "checkpoint  66g".
     echo " " 
@@ -88,8 +120,13 @@ if [ ! -d WORKDIR ]; then
     mkdir -p V4r4
     cd V4r4
 
-# 4) Download V4 configurations.
+# 4) Download V4 configurations, at the pinned commit (an unpinned
+#    clone may not match the TAF output or earlier builds)
     git clone https://github.com/ECCO-GROUP/ECCO-v4-Configurations
+    if ! git -C ECCO-v4-Configurations checkout -q "$config_commit"; then
+        echo "emu_compile_mdl.sh: ECCO-v4-Configurations has no commit $config_commit" >&2
+        exit 1
+    fi
 
 # 5) Extract flux-forced configuration of the model.
     mv ECCO-v4-Configurations/ECCOv4\ Release\ 4/flux-forced .
@@ -97,14 +134,20 @@ if [ ! -d WORKDIR ]; then
     cd flux-forced
 
 # 6) Copy to emu_dir flux-forced directories with files needed for emu
-    cp -rf namelist ${emu_dir}
-    cp -rf namelist_offline_ptracer ${emu_dir}
-    cp -rf scripts ${emu_dir}
+    if [ $copy_input -eq 1 ]; then
+        cp -rf namelist ${emu_dir}
+        cp -rf namelist_offline_ptracer ${emu_dir}
+        cp -rf scripts ${emu_dir}
+    fi
 
 # End step 0) 
 else
-    cd WORKDIR/MITgcm/V4r4/flux-forced
+    cd "$build_dir"/MITgcm/V4r4/flux-forced
 fi 
+
+# Record the model source used, next to the executables
+echo "MITgcm checkpoint66g" > ${exedir}/BUILD_SOURCES
+echo "ECCO-v4-Configurations ${config_commit}" >> ${exedir}/BUILD_SOURCES
 
 # 7) Set MPI_INC_DIR for MITgcm compilation 
 export MPI_INC_DIR='/opt/ompi/include'
@@ -194,7 +237,7 @@ fi
 /bin/rm SIZE.h
 ln -sf ${emu_dir}/emu/emu_input/nproc/${emu_nproc}/SIZE.h .
 make ad_input_code.f
-cp /opt/nproc/${emu_nproc}/ad_taf_output.f .
+cp ${taf_dir}/${emu_nproc}/ad_taf_output.f .
 ls -al
 make adall
 cp mitgcmuv_ad ${exedir}/v4r4_flx_ad.x
