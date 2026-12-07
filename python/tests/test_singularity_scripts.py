@@ -625,8 +625,8 @@ def test_exec_table_covers_every_script():
     assert found == set(EXEC_TABLE), (found ^ set(EXEC_TABLE))
 
 
-# emu_env.sh's settings logic changes in Task 7 (its execs too)
-TASK7 = {"emu_env.sh"}
+# (emu_env.sh's execs were switched with its settings logic, in Task 7)
+TASK7 = set()
 
 
 @pytest.mark.parametrize("script", sorted(EXEC_TABLE))
@@ -730,3 +730,261 @@ def test_shared_setup_scripts_use_emu_exe_in_the_new_images(tmp_path):
                             capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     assert (run / "samp.x").read_text() == "new image"
+
+
+# ---- Task 7: settings, validation and install for one or two images ----
+
+INSTALL = SING / "install_emu_access.sh"
+EMU_TYPE = SING / "emu_type.sh"
+
+FAKE_SINGULARITY_EXEC = r"""#!/bin/bash
+# fake singularity for the install tests. `inspect --labels IMG` prints
+# IMG.labels; `exec [--bind SRC:DST[:ro]]... IMG PROG` runs PROG on the
+# host with the container's paths mapped: /inside_out and /emu_input_dir
+# to their bind sources, emu_dir to a directory whose emu/ is the bound
+# host EMU directory (or the image's own emu/), and emu_exe to the
+# image's exe/ if it has one (the split images do; emu.sif doesn't).
+cmd=$1; shift
+if [ "$cmd" = inspect ]; then
+    for a in "$@"; do img=$a; done; cat "$img.labels" 2>/dev/null; exit 0
+fi
+binds=()
+while [ "$1" = --bind ]; do binds+=("$2"); shift 2; done
+img=$1; shift
+echo "exec $(basename "$img") binds=${binds[*]}" >> "$FAKE_EXEC_LOG"
+root=$(cat "$img.root")
+C=$(mktemp -d)
+mkdir -p "$C/ecco"
+inside_out=; input=; hostemu=
+for b in "${binds[@]}"; do
+    src=${b%%:*}; rest=${b#*:}; dst=${rest%%:*}
+    case $dst in
+        /inside_out) inside_out=$src ;;
+        /emu_input_dir) input=$src ;;
+        /ecco/emu) hostemu=$src ;;
+    esac
+done
+if [ -n "$hostemu" ]; then ln -s "$hostemu" "$C/ecco/emu"
+elif [ -d "$root/emu" ]; then ln -s "$root/emu" "$C/ecco/emu"; fi
+unset emu_exe
+if [ -d "$root/exe" ]; then ln -s "$root/exe" "$C/ecco/exe"; export emu_exe=$C/ecco/exe; fi
+export emu_dir=$C/ecco
+prog=$1; shift
+f=$inside_out/${prog#/inside_out/}
+sed -e "s#/inside_out#$inside_out#g" -e "s#/emu_input_dir#$input#g" "$f" > "$C/run.sh"
+bash "$C/run.sh" "$@"; s=$?
+rm -rf "$C"; exit $s
+"""
+
+
+@pytest.fixture
+def install_env(tmp_path):
+    """Everything install_emu_access.sh and emu_env.sh need, faked: images
+    (files with .root and .labels), the trees the fake singularity maps
+    them to, an EMU directory (emu/ = this repo's emu), inputs, mpiexec.
+    """
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "singularity").write_text(FAKE_SINGULARITY_EXEC)
+    (bin_dir / "singularity").chmod(0o755)
+    check_timing = "#!/bin/bash\necho check_timing ran > check_timing.out\n"
+
+    def tree(root, layout):
+        # layout: "emu.sif" (programs under emu/exe, emu/emu_input inside),
+        # "tools" (exe/*.x) or "mitgcm" (exe/nproc/48/)
+        if layout == "emu.sif":
+            (root / "emu" / "exe" / "nproc" / "48").mkdir(parents=True)
+            (root / "emu" / "exe" / "check_timing.x").write_text(check_timing)
+            nproc = root / "emu" / "emu_input" / "nproc" / "48"
+            nproc.mkdir(parents=True)
+            (nproc / "PBS_nodes").write_text("PBS -l select=3:ncpus=40:model=fromimage\n")
+            (nproc / "mitgcm_timing.nml").write_text("x\n")
+        elif layout == "tools":
+            (root / "exe").mkdir(parents=True)
+            (root / "exe" / "check_timing.x").write_text(check_timing)
+        else:
+            (root / "exe" / "nproc" / "48").mkdir(parents=True)
+        for x in root.rglob("*.x"):
+            x.chmod(0o755)
+
+    def image(path, layout, labels=""):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("sif")
+        path.chmod(0o755)
+        root = tmp_path / f"root_{path.name}"
+        tree(root, layout)
+        Path(str(path) + ".root").write_text(str(root))
+        Path(str(path) + ".labels").write_text(labels)
+        return path
+
+    # The one-image install: emu.sif next to an emu/ (this repo's)
+    old = tmp_path / "old_install"
+    old.mkdir()
+    (old / "emu").symlink_to(REPO / "emu")
+    sif = image(old / "emu.sif", "emu.sif")
+    # The split install: two images elsewhere, and a host EMU directory
+    # whose emu/ is this repo's emu plus its emu_input/nproc files
+    mitgcm = image(tmp_path / "images" / "emu-mitgcm-v4r4-x.sif", "mitgcm",
+                   "org.ecco.emu.image: mitgcm\norg.ecco.emu.release: v4r4-llc90-flux\n"
+                   "org.ecco.emu.version: vM\n")
+    tools = image(tmp_path / "images" / "emu-tools-x.sif", "tools",
+                  "org.ecco.emu.image: tools\norg.ecco.emu.release: v4r4-llc90-flux\n"
+                  "org.ecco.emu.version: vT\n")
+    host = tmp_path / "host_emu_dir"
+    host.mkdir()
+    (host / "emu").symlink_to(REPO / "emu")
+    inputs = tmp_path / "inputs"
+    (inputs / "forcing" / "other" / "flux-forced" / "forcing_weekly").mkdir(parents=True)
+    mpiexec = tmp_path / "ompi" / "bin" / "mpiexec"
+    mpiexec.parent.mkdir(parents=True)
+    mpiexec.write_text("#!/bin/sh\n")
+    mpiexec.chmod(0o755)
+
+    class Env:
+        pass
+    e = Env()
+    e.tmp, e.bin, e.sif, e.mitgcm, e.tools, e.host, e.inputs = (
+        tmp_path, bin_dir, sif, mitgcm, tools, host, inputs)
+    e.mpiexec, e.exec_log = mpiexec, tmp_path / "exec.log"
+    return e
+
+
+def _install(e, answers):
+    """Run install_emu_access.sh with answers on stdin; returns the result."""
+    env = dict(os.environ, PATH=f"{e.bin}:{os.environ['PATH']}", FAKE_EXEC_LOG=str(e.exec_log))
+    env.pop("emu_exe", None)
+    return subprocess.run(["bash", str(INSTALL)], input="\n".join(answers) + "\n\n\n\n",
+                          capture_output=True, text=True, env=env, cwd=str(e.tmp))
+
+
+def _ui(e):
+    return e.tmp / "ui"
+
+
+def test_one_image_install_is_unchanged(install_env):
+    # emu_setup.sh's heredoc order: UI dir, image, input dir, ompi, mpiexec, batch
+    e = install_env
+    r = _install(e, [str(_ui(e)), str(e.sif), str(e.inputs), str(e.mpiexec.parent.parent),
+                     str(e.mpiexec), "bash"])
+    assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
+    ui = _ui(e)
+    settings = (ui / "emu_env.singularity").read_text()
+    assert f"image_{e.sif}" in settings
+    assert "mitgcm_" not in settings and "tools_" not in settings
+    pbs = (ui / "pbs_fgrd.sh").read_text()
+    assert f"mitgcm_image={e.sif}" in pbs and f"tools_image={e.sif}" in pbs
+    assert 'emu_bind=""' in pbs
+    assert "PBS -l select=3:ncpus=40:model=fromimage" in pbs  # CHOOSE_NODES from the image
+    assert (ui / "check_timing.out").exists()
+    # No placeholder left in any script
+    for script in ui.glob("*.sh"):
+        if script.name == "emu_env.sh":
+            continue  # it fills the placeholders, so it names them
+        text = script.read_text()
+        for token in ("MITGCM_IMAGE", "TOOLS_IMAGE", "EMU_BIND", "SINGULARITY_IMAGE"):
+            assert token not in text, (script.name, token)
+    # Every exec used emu.sif, with no extra bind
+    log = e.exec_log.read_text()
+    assert "emu.sif" in log and "/ecco/emu" not in log
+
+
+def test_two_image_install(install_env):
+    e = install_env
+    r = _install(e, [str(_ui(e)), str(e.mitgcm), str(e.tools), str(e.host), str(e.inputs),
+                     str(e.mpiexec.parent.parent), str(e.mpiexec), "bash"])
+    assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
+    assert "tools image" in r.stdout and "EMU directory" in r.stdout
+    ui = _ui(e)
+    for name in ("install_emu_access.singularity", "emu_env.singularity"):
+        settings = (ui / name).read_text()
+        assert f"mitgcm_{e.mitgcm}" in settings and f"tools_{e.tools}" in settings
+        assert f"emudir_{e.host}" in settings, name
+        assert not any(l.startswith("image_") for l in settings.splitlines()), name
+    pbs = (ui / "pbs_fgrd.sh").read_text()
+    assert f"mitgcm_image={e.mitgcm}" in pbs and f"tools_image={e.tools}" in pbs
+    assert f'emu_bind="--bind {e.host}/emu:/ecco/emu:ro"' in pbs
+    # CHOOSE_NODES now comes from the host EMU directory (this repo's PBS_nodes)
+    assert "model=cas_ait" in pbs
+    assert (ui / "check_timing.out").exists()
+    log = e.exec_log.read_text().splitlines()
+    # emu_env.sh: n_exe in the MITgcm image; PBS_nodes and check_timing in the tools image
+    assert [l.split()[1] for l in log] == [e.mitgcm.name, e.tools.name, e.tools.name]
+    assert all(f"{e.host}/emu:/ecco/emu:ro" in l for l in log)
+
+
+def test_tools_image_given_first_is_refused(install_env):
+    e = install_env
+    r = _install(e, [str(_ui(e)), str(e.tools)])
+    assert r.returncode != 0 and "MITgcm image" in r.stdout + r.stderr
+
+
+def test_wrong_second_image_is_refused(install_env):
+    e = install_env
+    r = _install(e, [str(_ui(e)), str(e.mitgcm), str(e.mitgcm)])
+    assert r.returncode != 0 and "tools image" in r.stdout + r.stderr
+
+
+def test_emu_directory_must_hold_the_scripts(install_env):
+    e = install_env
+    r = _install(e, [str(_ui(e)), str(e.mitgcm), str(e.tools), str(e.tmp)])
+    assert r.returncode != 0 and "emu/singularity" in r.stdout + r.stderr
+
+
+def test_emu_setup_heredoc_matches_the_one_image_prompts():
+    # emu_setup.sh feeds install_emu_access.sh 7 answers for emu.sif; with
+    # no label there is no new question, so the heredoc stays valid
+    text = (REPO / "emu" / "emu_setup.sh").read_text()
+    block = text[text.index("./install_emu_access.sh <<EOF"):]
+    block = block[:block.index("\nEOF")]
+    answers = [l for l in block.splitlines()[1:] if l.strip()]
+    assert answers == ["${emu_userinterface_dir}", "${singularity_image}", "${emu_input_dir}",
+                       "${native_ompi}", "${native_mpiexec}", "${batch_command}", "${emu_nproc}"]
+
+
+# ---- emu_type.sh ----
+
+def _emu_type(e, settings):
+    """Run a PUBLICDIR-filled copy of emu_type.sh on a settings file."""
+    ui = e.tmp / "ui_type"
+    ui.mkdir(exist_ok=True)
+    (ui / "emu_env.singularity").write_text(settings)
+    script = ui / "emu_type.sh"
+    script.write_text(EMU_TYPE.read_text().replace("PUBLICDIR", str(ui)))
+    env = dict(os.environ, PATH=f"{e.bin}:{os.environ['PATH']}")
+    return subprocess.run(["bash", str(script)], capture_output=True, text=True, env=env)
+
+
+def _common(e):
+    return (f"input_{e.inputs}\nmpiexec_{e.mpiexec}\nbatch_bash\nemunproc_48\n")
+
+
+def test_emu_type_one_image(install_env):
+    e = install_env
+    r = _emu_type(e, f"image_{e.sif}\n" + _common(e))
+    assert r.returncode == 0, r.stdout
+    assert f"EMU singularity image: {e.sif}" in r.stdout
+
+
+def test_emu_type_two_images(install_env):
+    e = install_env
+    r = _emu_type(e, f"mitgcm_{e.mitgcm}\ntools_{e.tools}\nemudir_{e.host}\n" + _common(e))
+    assert r.returncode == 0, r.stdout
+    assert f"EMU MITgcm image: {e.mitgcm} (version vM)" in r.stdout
+    assert f"EMU tools image: {e.tools} (version vT)" in r.stdout
+    assert f"EMU directory: {e.host}" in r.stdout
+
+
+@pytest.mark.parametrize("settings, message", [
+    ("image_{sif}\nmitgcm_{mitgcm}\n", "both one image and two"),
+    ("mitgcm_{mitgcm}\nemudir_{host}\n", "tools image"),
+    ("mitgcm_{mitgcm}\ntools_{tools}\n", "EMU directory"),
+    ("mitgcm_{tools}\ntools_{tools}\nemudir_{host}\n", "is not an EMU MITgcm image"),
+    ("mitgcm_{mitgcm}\ntools_{mitgcm}\nemudir_{host}\n", "is not an EMU tools image"),
+    ("mitgcm_{mitgcm}\ntools_{tools}\nemudir_/no/such\n", "not found"),
+])
+def test_emu_type_refuses_bad_settings(install_env, settings, message):
+    e = install_env
+    text = settings.format(sif=e.sif, mitgcm=e.mitgcm, tools=e.tools, host=e.host)
+    r = _emu_type(e, text + _common(e))
+    assert r.returncode == 1, r.stdout
+    assert message in r.stdout

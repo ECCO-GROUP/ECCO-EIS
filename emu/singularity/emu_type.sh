@@ -24,6 +24,9 @@ else
     while IFS= read -r line; do
 	case $line in
 	    image_*) singularity_image=${line#image_} ;;
+	    mitgcm_*) mitgcm_image=${line#mitgcm_} ;;
+	    tools_*) tools_image=${line#tools_} ;;
+	    emudir_*) host_emu_dir=${line#emudir_} ;;
 	    input_*) emu_input_dir=${line#input_} ;;
 	    mpiexec_*) native_mpiexec=${line#mpiexec_} ;;
 	    batch_*) batch_command=${line#batch_} ;;
@@ -33,12 +36,52 @@ else
 
     # Make sure environment is correctly set
     check=true
-    if [[ ! -e ${singularity_image} ]]; then 
-	echo 
-	echo " Singularity image "
-	echo ${singularity_image}
-	echo " not found. "
+
+    # The label of an image (empty for emu.sif, which has none)
+    image_label() {
+	singularity inspect --labels "$1" 2>/dev/null | sed -n "s/^org.ecco.emu.$2: //p"
+    }
+
+    # One image (emu.sif) or the split images (MITgcm + tools + EMU directory)
+    if [[ -n ${singularity_image:-} && -n ${mitgcm_image:-}${tools_image:-} ]]; then
+	echo
+	echo " emu_env.singularity names both one image and two (image_ and mitgcm_/tools_)."
 	check=false
+    elif [[ -n ${singularity_image:-} ]]; then
+	if [[ ! -e ${singularity_image} ]]; then 
+	    echo 
+	    echo " Singularity image "
+	    echo ${singularity_image}
+	    echo " not found. "
+	    check=false
+	fi
+    else
+	for kind in mitgcm tools; do
+	    var=${kind}_image
+	    name=$([[ $kind == mitgcm ]] && echo MITgcm || echo tools)
+	    if [[ -z ${!var:-} ]]; then
+		echo
+		echo " emu_env.singularity names no EMU ${name} image (${kind}_)."
+		check=false
+	    elif [[ ! -e ${!var} ]]; then
+		echo
+		echo " EMU ${name} image ${!var} not found. "
+		check=false
+	    elif [[ $(image_label "${!var}" image) != "$kind" ]]; then
+		echo
+		echo " ${!var} is not an EMU ${name} image (label org.ecco.emu.image)."
+		check=false
+	    fi
+	done
+	if [[ -z ${host_emu_dir:-} ]]; then
+	    echo
+	    echo " emu_env.singularity names no EMU directory (emudir_)."
+	    check=false
+	elif [[ ! -d ${host_emu_dir}/emu ]]; then
+	    echo
+	    echo " EMU directory ${host_emu_dir} not found (no emu/ in it). "
+	    check=false
+	fi
     fi
 
     if [[ ! -d ${emu_input_dir} ]]; then 
@@ -71,7 +114,14 @@ else
     if [[ "$check" == "true" ]]; then 
 	# Print the values of the variables
 	echo "Read from file emu_env.singularity ... "
-	echo "   EMU singularity image: ${singularity_image}"
+	if [[ -n ${singularity_image:-} ]]; then
+	    echo "   EMU singularity image: ${singularity_image}"
+	else
+	    # The images' versions, to spot a mismatch with the host scripts
+	    echo "   EMU MITgcm image: ${mitgcm_image} (version $(image_label "${mitgcm_image}" version))"
+	    echo "   EMU tools image: ${tools_image} (version $(image_label "${tools_image}" version))"
+	    echo "   EMU directory: ${host_emu_dir}"
+	fi
 	echo "   EMU input directory: ${emu_input_dir}"
 	echo "   EMU compatible mpiexec: ${native_mpiexec}"
 	echo "   Command to submit batch job: ${batch_command}"

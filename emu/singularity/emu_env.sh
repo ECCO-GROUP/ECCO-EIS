@@ -35,12 +35,29 @@ if [ ! -e install_emu_access.singularity ] ; then
     exit 1 
 fi    
 
-# Read the file line by line and assign values to variables
+# Read the file line by line and assign values to variables: one image
+# (image_, emu.sif) or the split images (mitgcm_, tools_, emudir_)
 while IFS= read -r line; do
     case $line in
 	image_*) singularity_image=${line#image_} ;;
+	mitgcm_*) mitgcm_image=${line#mitgcm_} ;;
+	tools_*) tools_image=${line#tools_} ;;
+	emudir_*) host_emu_dir=${line#emudir_} ;;
     esac
 done < install_emu_access.singularity
+
+# The images and bind the scripts use: for the split images, the MITgcm
+# and tools images and a bind of the host EMU directory at /ecco/emu;
+# for emu.sif, emu.sif for both and no bind (as before)
+set_images() {
+    if [[ -n ${mitgcm_image:-} ]]; then
+	emu_bind="--bind ${host_emu_dir}/emu:/ecco/emu:ro"
+    else
+	mitgcm_image=${singularity_image}
+	tools_image=${singularity_image}
+	emu_bind=""
+    fi
+}
 
 
 # --------------------------------------------------
@@ -48,13 +65,25 @@ done < install_emu_access.singularity
 if [ ! -f emu_env.singularity ] ; then
 
 # --------------------------------------------------
-# Record EMU Singularity image 
-    echo "image_${singularity_image}"  > emu_env.singularity
+# Record EMU Singularity image(s)
+    if [[ -n ${mitgcm_image:-} ]]; then
+	echo "mitgcm_${mitgcm_image}"  > emu_env.singularity
+	echo "tools_${tools_image}"   >> emu_env.singularity
+	echo "emudir_${host_emu_dir}" >> emu_env.singularity
+	echo
+	echo "EMU MITgcm image: ${mitgcm_image}"
+	echo "EMU tools image: ${tools_image}"
+	echo "EMU directory: ${host_emu_dir}"
+	emu_dir=$(dirname "${mitgcm_image}")
+    else
+	echo "image_${singularity_image}"  > emu_env.singularity
 
-    echo 
-    echo "EMU singularity image: ${singularity_image}"
+	echo 
+	echo "EMU singularity image: ${singularity_image}"
     
-    emu_dir=$(dirname "${singularity_image}")
+	emu_dir=$(dirname "${singularity_image}")
+    fi
+    set_images
 
 # --------------------------------------------------
 # Set EMU Input directory (output of emu_input_setup.sh) 
@@ -139,7 +168,7 @@ if [ ! -f emu_env.singularity ] ; then
    echo 'cd /inside_out'                    >> my_commands.sh
 
 # Search available executables (compiled by singularity/emu_compile_mdl.sh)
-   echo 'exe_dir=${emu_dir}/emu/exe/nproc'  >> my_commands.sh
+   echo 'exe_dir=${emu_exe:-${emu_dir}/emu/exe}/nproc'  >> my_commands.sh
    echo 'n_exe_raw=($(find ${exe_dir} -maxdepth 1 -type d -name "[0-9]*" -printf "%f\n"))'  >> my_commands.sh
    echo 'n_exe=($(for i in "${n_exe_raw[@]}"; do echo $i; done | sort -n))'   >> my_commands.sh
    echo 'if [ ${#n_exe[@]} -eq 0 ]; then '  >> my_commands.sh
@@ -155,8 +184,8 @@ if [ ! -f emu_env.singularity ] ; then
    echo '    echo "$item" >> ./n_exe.txt '  >> my_commands.sh
    echo 'done '                             >> my_commands.sh
 
-   singularity exec --bind ${useraccessdir}:/inside_out \
-       ${singularity_image} /inside_out/my_commands.sh
+   singularity exec ${emu_bind} --bind ${useraccessdir}:/inside_out \
+       ${mitgcm_image} /inside_out/my_commands.sh
 
 # Search available executables (compiled by native/emu_compile_mdl.sh)
    mapfile -t n_exe < ./n_exe.txt
@@ -194,16 +223,26 @@ else
     while IFS= read -r line; do
 	case $line in
 	    image_*) singularity_image=${line#image_} ;;
+	    mitgcm_*) mitgcm_image=${line#mitgcm_} ;;
+	    tools_*) tools_image=${line#tools_} ;;
+	    emudir_*) host_emu_dir=${line#emudir_} ;;
 	    input_*) emu_input_dir=${line#input_} ;;
 	    mpiexec_*) native_mpiexec=${line#mpiexec_} ;;
 	    batch_*) batch_command=${line#batch_} ;;
 	    emunproc_*) emu_nproc=${line#emunproc_} ;;
 	esac
     done < emu_env.singularity
+    set_images
 
     # Print the values of the variables
     echo "Read from file emu_env.singularity ... "
-    echo "   EMU singularity image: ${singularity_image}"
+    if [[ -n ${mitgcm_image:-} ]]; then
+	echo "   EMU MITgcm image: ${mitgcm_image}"
+	echo "   EMU tools image: ${tools_image}"
+	echo "   EMU directory: ${host_emu_dir}"
+    else
+	echo "   EMU singularity image: ${singularity_image}"
+    fi
     echo "   EMU input directory: ${emu_input_dir}"
     echo "   EMU compatible mpiexec: ${native_mpiexec}"
     echo "   Command to submit batch job: ${batch_command}"
@@ -215,6 +254,9 @@ fi
 current_script="$(basename "$0")"
 find . -name '*.sh' ! -name "$current_script" -exec sed -i -e "s|EMU_DIR|/ecco|g" {} +
 find . -name '*.sh' ! -name "$current_script" -exec sed -i -e "s|SINGULARITY_IMAGE|${singularity_image}|g"  {} +
+find . -name '*.sh' ! -name "$current_script" -exec sed -i -e "s|MITGCM_IMAGE|${mitgcm_image}|g"  {} +
+find . -name '*.sh' ! -name "$current_script" -exec sed -i -e "s|TOOLS_IMAGE|${tools_image}|g"  {} +
+find . -name '*.sh' ! -name "$current_script" -exec sed -i -e "s|EMU_BIND|${emu_bind}|g"  {} +
 find . -name '*.sh' ! -name "$current_script" -exec sed -i -e "s|EMU_INPUT_DIR|${emu_input_dir}|g"  {} +
 find . -name '*.sh' ! -name "$current_script" -exec sed -i -e "s|NATIVE_MPIEXEC|${native_mpiexec}|g"  {} +
 find . -name '*.sh' ! -name "$current_script" -exec sed -i -e "s|NATIVE_OMPI|${native_ompi}|g" {} +
@@ -227,8 +269,8 @@ find . -name '*.sh' ! -name "$current_script" -exec sed -i -e "s|EMU_NPROC|${emu
 echo '#!/bin/bash -e' > my_commands.sh && chmod +x my_commands.sh
 echo 'cd /inside_out'                    >> my_commands.sh
 echo "head -n 1 \${emu_dir}/emu/emu_input/nproc/${emu_nproc}/PBS_nodes"   >> my_commands.sh
-choose_nodes=$(singularity exec --bind ${useraccessdir}:/inside_out \
-       ${singularity_image} /inside_out/my_commands.sh )
+choose_nodes=$(singularity exec ${emu_bind} --bind ${useraccessdir}:/inside_out \
+       ${tools_image} /inside_out/my_commands.sh )
 find . -name '*.sh' ! -name "$current_script" -exec sed -i -e "s|CHOOSE_NODES|${choose_nodes}|g" {} +
 
 # Set timing information of MITgcm used for PBS scripts 
@@ -237,10 +279,10 @@ find . -name '*.sh' ! -name "$current_script" -exec sed -i -e "s|CHOOSE_NODES|${
    echo "cd /inside_out"                    >> my_commands.sh
 
    echo "cp -f \${emu_dir}/emu/emu_input/nproc/${emu_nproc}/mitgcm_timing.nml ." >> my_commands.sh
-   echo "\${emu_dir}/emu/exe/check_timing.x  " >> my_commands.sh
+   echo "\${emu_exe:-\${emu_dir}/emu/exe}/check_timing.x  " >> my_commands.sh
    
-   singularity exec --bind ${useraccessdir}:/inside_out \
-       ${singularity_image} /inside_out/my_commands.sh
+   singularity exec ${emu_bind} --bind ${useraccessdir}:/inside_out \
+       ${tools_image} /inside_out/my_commands.sh
 
 exit 0
 
