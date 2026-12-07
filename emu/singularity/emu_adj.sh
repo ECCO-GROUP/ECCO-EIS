@@ -8,7 +8,8 @@
 #    3) do_adj.csh
 #=================================
 
-singularity_image=SINGULARITY_IMAGE
+tools_image=TOOLS_IMAGE
+emu_bind="EMU_BIND"
 emu_input_dir=EMU_INPUT_DIR
 
 echo " "
@@ -45,8 +46,8 @@ echo '#!/bin/bash -e' > my_commands.sh && chmod +x my_commands.sh
 echo 'cd /inside_out'               >> my_commands.sh
 echo '${emu_dir}/emu/setup_adj.sh'        >> my_commands.sh
 
-singularity exec --bind ${PWD}:/inside_out \
-     ${singularity_image} /inside_out/my_commands.sh
+singularity exec ${emu_bind} --bind ${PWD}:/inside_out \
+     ${tools_image} /inside_out/my_commands.sh
 
 # Step 2: Specification
 echo " "
@@ -61,8 +62,8 @@ cp -f PUBLICDIR/mitgcm_timing.nml .
 echo /emu_input_dir > ./input_setup_dir
 echo './adj.x'                           >> my_commands.sh
 
-singularity exec --bind ${emu_input_dir}:/emu_input_dir:ro --bind ${PWD}:/inside_out \
-     ${singularity_image} /inside_out/my_commands.sh
+singularity exec ${emu_bind} --bind ${emu_input_dir}:/emu_input_dir:ro --bind ${PWD}:/inside_out \
+     ${tools_image} /inside_out/my_commands.sh
 
 if [ -f "adj.dir_out" ] && [ -f "pbs_adj.sh" ]; then
     read dummy < "adj.dir_out"
@@ -90,8 +91,8 @@ echo 'cd /inside_out'                   >> my_commands.sh
 echo '${emu_dir}/emu/singularity/setup_forcing.sh' >> my_commands.sh
 echo '${emu_dir}/emu/singularity/do_adj_prep.sh' >> my_commands.sh
 
-singularity exec --bind ${emu_input_dir}:/emu_input_dir:ro --bind ${rundir}:/inside_out \
-     ${singularity_image} /inside_out/my_commands.sh
+singularity exec ${emu_bind} --bind ${emu_input_dir}:/emu_input_dir:ro --bind ${rundir}:/inside_out \
+     ${tools_image} /inside_out/my_commands.sh
 
 cd ${returndir}
 

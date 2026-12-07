@@ -14,7 +14,8 @@
 # Set program specific parameters 
 nprocs=EMU_NPROC
 emu_input_dir=EMU_INPUT_DIR
-singularity_image=SINGULARITY_IMAGE
+mitgcm_image=MITGCM_IMAGE
+emu_bind="EMU_BIND"
 native_mpiexec=NATIVE_MPIEXEC
 
 rundir=YOURDIR
@@ -30,11 +31,11 @@ echo 'Running MITgcm_ad (v4r4_flx_ad.x) ... '
 /bin/rm -f my_commands.sh 
 echo '#!/bin/bash -e' > my_commands.sh && chmod +x my_commands.sh
 echo 'cd /inside_out' >> my_commands.sh
-echo "ln -sf \${emu_dir}/emu/exe/nproc/${nprocs}/v4r4_flx_ad.x . "  >> my_commands.sh
+echo "ln -sf \${emu_exe:-\${emu_dir}/emu/exe}/nproc/${nprocs}/v4r4_flx_ad.x . "  >> my_commands.sh
 echo "ln -sf \${emu_dir}/emu/emu_input/nproc/${nprocs}/data.exch2 . "        >> my_commands.sh
 
-singularity exec --bind ${emu_input_dir}:/emu_input_dir:ro --bind ${PWD}:/inside_out \
-     ${singularity_image} /inside_out/my_commands.sh
+singularity exec ${emu_bind} --bind ${emu_input_dir}:/emu_input_dir:ro --bind ${PWD}:/inside_out \
+     ${mitgcm_image} /inside_out/my_commands.sh
 
 /bin/rm -f my_commands.sh
 echo '#!/bin/bash -e' > my_commands.sh && chmod +x my_commands.sh
@@ -49,8 +50,8 @@ start_time=$(date +%s)
 # ---------------------------
 
 ${native_mpiexec} -np ${nprocs}  --use-hwthread-cpus \
-    singularity exec --bind ${emu_input_dir}:/emu_input_dir:ro \
-    --bind ${rundir}:/inside_out ${singularity_image} /inside_out/my_commands.sh
+    singularity exec ${emu_bind} --bind ${emu_input_dir}:/emu_input_dir:ro \
+    --bind ${rundir}:/inside_out ${mitgcm_image} /inside_out/my_commands.sh
 
 echo 'Sucessfully ran MITgcm_ad (v4r4_flx_ad.x) ... '
 

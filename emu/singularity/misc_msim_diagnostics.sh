@@ -7,7 +7,8 @@ if [ -e "PUBLICDIR/emu_type.sh" ]; then
     bash PUBLICDIR/emu_type.sh
 fi
 
-singularity_image=SINGULARITY_IMAGE
+tools_image=TOOLS_IMAGE
+emu_bind="EMU_BIND"
 emu_input_dir=EMU_INPUT_DIR
 
 #=================================
@@ -61,8 +62,8 @@ echo '#!/bin/bash -e' > ${rundir}/my_commands.sh && chmod +x ${rundir}/my_comman
 echo 'cd /inside_out'   >> ${rundir}/my_commands.sh
 echo 'cp -pf ${emu_dir}/emu/data.diagnostics_emu  ./data.diagnostics'    >> ${rundir}/my_commands.sh
 
-singularity exec --bind ${emu_input_dir}:/emu_input_dir:ro --bind ${rundir}:/inside_out \
-     ${singularity_image} /inside_out/my_commands.sh
+singularity exec ${emu_bind} --bind ${emu_input_dir}:/emu_input_dir:ro --bind ${rundir}:/inside_out \
+     ${tools_image} /inside_out/my_commands.sh
 
 #--------------------------
 # Initialize counter for output group

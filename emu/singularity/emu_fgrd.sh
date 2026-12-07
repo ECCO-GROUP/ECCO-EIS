@@ -8,7 +8,8 @@
 #    3) fgrd_pert.x, mitgcmuv, fgrd.x 
 #=================================
 
-singularity_image=SINGULARITY_IMAGE
+tools_image=TOOLS_IMAGE
+emu_bind="EMU_BIND"
 emu_input_dir=EMU_INPUT_DIR
 
 echo " "
@@ -33,8 +34,8 @@ echo " "
 echo "**** Step 1: Tool Setup"
 echo "     Running setup_fgrd.sh "
 
-singularity exec --bind ${PWD}:/inside_out \
-     ${singularity_image} bash -c 'cd /inside_out && ${emu_dir}/emu/setup_fgrd.sh '
+singularity exec ${emu_bind} --bind ${PWD}:/inside_out \
+     ${tools_image} bash -c 'cd /inside_out && ${emu_dir}/emu/setup_fgrd.sh '
 
 # Step 2: Specification
 echo " "
@@ -47,10 +48,10 @@ echo /emu_input_dir > ./input_setup_dir
 /bin/rm -f my_commands.sh 
 echo '#!/bin/bash -e' > my_commands.sh && chmod +x my_commands.sh
 echo 'cd /inside_out'                          >> my_commands.sh
-echo 'ln -sf ${emu_dir}/emu/exe/fgrd_spec.x .' >> my_commands.sh
+echo 'ln -sf ${emu_exe:-${emu_dir}/emu/exe}/fgrd_spec.x .' >> my_commands.sh
 echo './fgrd_spec.x /emu_input_dir '                          >> my_commands.sh
-singularity exec --bind ${emu_input_dir}:/emu_input_dir:ro --bind ${PWD}:/inside_out \
-     ${singularity_image} /inside_out/my_commands.sh
+singularity exec ${emu_bind} --bind ${emu_input_dir}:/emu_input_dir:ro --bind ${PWD}:/inside_out \
+     ${tools_image} /inside_out/my_commands.sh
 
 if [ -f "./fgrd.dir_out" ] && [ -f "./pbs_fgrd.sh" ]; then
     read dummy < "./fgrd.dir_out"
@@ -133,8 +134,8 @@ echo 'cd /inside_out'                   >> my_commands.sh
 echo '${emu_dir}/emu/singularity/setup_forcing.sh' >> my_commands.sh
 echo '${emu_dir}/emu/singularity/do_fgrd_pert.sh' >> my_commands.sh
 
-singularity exec --bind ${emu_input_dir}:/emu_input_dir:ro --bind ${rundir}:/inside_out \
-     ${singularity_image} /inside_out/my_commands.sh
+singularity exec ${emu_bind} --bind ${emu_input_dir}:/emu_input_dir:ro --bind ${rundir}:/inside_out \
+     ${tools_image} /inside_out/my_commands.sh
 
 cd ${returndir}
 

@@ -16,7 +16,7 @@ echo " "
 #echo ${emu_input_dir} > ./input_setup_dir
 
 # Set up objective function specifying program (adj.x)
-ln -sf ${emu_dir}/emu/exe/adj.x .
+ln -sf ${emu_exe:-${emu_dir}/emu/exe}/adj.x .
 
 # Set up data namelist file to be used by MITgcm (data, data.ecco).
 # The namelist files will be modified by adj.x

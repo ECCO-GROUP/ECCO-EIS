@@ -16,7 +16,7 @@ echo " "
 #echo ${emu_input_dir} > ./input_setup_dir
 
 # Set up convolution programs (conv.x, do_conv.x)
-/bin/ln -sf ${emu_dir}/emu/exe/conv.x .
+/bin/ln -sf ${emu_exe:-${emu_dir}/emu/exe}/conv.x .
 
 ## 
 #echo " "

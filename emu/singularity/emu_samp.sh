@@ -8,7 +8,8 @@
 #    3) do_samp.x
 #=================================
 
-singularity_image=SINGULARITY_IMAGE
+tools_image=TOOLS_IMAGE
+emu_bind="EMU_BIND"
 emu_input_dir=EMU_INPUT_DIR
 
 echo " "
@@ -45,8 +46,8 @@ echo 'echo "**** Step 1: Tool Setup"'    >> my_commands.sh
 echo 'echo "     Running setup_samp.sh"' >> my_commands.sh
 echo '${emu_dir}/emu/setup_samp.sh'      >> my_commands.sh
 
-singularity exec --bind ${PWD}:/inside_out \
-     ${singularity_image} /inside_out/my_commands.sh
+singularity exec ${emu_bind} --bind ${PWD}:/inside_out \
+     ${tools_image} /inside_out/my_commands.sh
 
 # Step 2: Specification
 echo " "
@@ -108,8 +109,8 @@ echo '#!/bin/bash' > my_commands.sh && chmod +x my_commands.sh
 echo 'cd /inside_out'                >> my_commands.sh
 echo "./samp.x ${isamp} /inside_alt"          >> my_commands.sh
 
-singularity exec --bind ${emu_input_dir}:/emu_input_dir:ro --bind ${PWD}:/inside_out \
-     --bind ${source_dir}:/inside_alt:ro ${singularity_image} /inside_out/my_commands.sh
+singularity exec ${emu_bind} --bind ${emu_input_dir}:/emu_input_dir:ro --bind ${PWD}:/inside_out \
+     --bind ${source_dir}:/inside_alt:ro ${tools_image} /inside_out/my_commands.sh
 
 # Move samp.x output files to rundir (used to be done in samp.x)
 if [[ ! -f ./samp.dir_out ]]; then
@@ -136,11 +137,11 @@ cd ${rundir}
 /bin/rm -f my_commands.sh
 echo '#!/bin/bash' > my_commands.sh && chmod +x my_commands.sh
 echo 'cd /inside_out'                >> my_commands.sh
-echo 'ln -s ${emu_dir}/emu/exe/do_samp.x .'  >> my_commands.sh
+echo 'ln -s ${emu_exe:-${emu_dir}/emu/exe}/do_samp.x .'  >> my_commands.sh
 echo './do_samp.x /inside_alt'          >> my_commands.sh
 
-singularity exec --bind ${emu_input_dir}:/emu_input_dir:ro --bind ${PWD}:/inside_out \
-     --bind ${source_dir}:/inside_alt:ro ${singularity_image} /inside_out/my_commands.sh
+singularity exec ${emu_bind} --bind ${emu_input_dir}:/emu_input_dir:ro --bind ${PWD}:/inside_out \
+     --bind ${source_dir}:/inside_alt:ro ${tools_image} /inside_out/my_commands.sh
 
 #=================================
 # Move result to output dirctory 

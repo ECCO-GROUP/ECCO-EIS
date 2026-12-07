@@ -15,7 +15,8 @@ umask 022
 
 #=================================
 # Set program specific parameters 
-singularity_image=SINGULARITY_IMAGE
+tools_image=TOOLS_IMAGE
+emu_bind="EMU_BIND"
 emu_input_dir=EMU_INPUT_DIR
 
 rundir=YOURDIR
@@ -48,7 +49,7 @@ echo " ************ "
 /bin/rm -f my_commands.sh 
 echo '#!/bin/bash -e' > my_commands.sh && chmod +x my_commands.sh
 echo 'cd /inside_out '  >> my_commands.sh
-echo 'ln -sf ${emu_dir}/emu/exe/do_conv.x .' >> my_commands.sh 
+echo 'ln -sf ${emu_exe:-${emu_dir}/emu/exe}/do_conv.x .' >> my_commands.sh 
 echo 'b_ncpus=8 '                             >> my_commands.sh
 echo 'seq $b_ncpus | parallel -j $b_ncpus -u --joblog conv.log "echo {} | ./do_conv.x {}" '  >> my_commands.sh
 
@@ -57,8 +58,8 @@ date
 # Capture the start time
 start_time=$(date +%s)
 
-singularity exec --bind ${f_ctrl}:/emu_input_dir:ro --bind ${f_adxx}:/inside_alt:ro \
-     --bind ${PWD}:/inside_out ${singularity_image} /inside_out/my_commands.sh
+singularity exec ${emu_bind} --bind ${f_ctrl}:/emu_input_dir:ro --bind ${f_adxx}:/inside_alt:ro \
+     --bind ${PWD}:/inside_out ${tools_image} /inside_out/my_commands.sh
 
 # Capture the end time
 end_time=$(date +%s)

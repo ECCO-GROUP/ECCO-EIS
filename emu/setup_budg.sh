@@ -16,7 +16,7 @@ echo " "
 #echo ${emu_input_dir} > ./input_setup_dir
 
 # Set up budget programs (budg.x, do_budg.x)
-/bin/ln -sf ${emu_dir}/emu/exe/budg.x .
+/bin/ln -sf ${emu_exe:-${emu_dir}/emu/exe}/budg.x .
 
 # Set up data.ecco namelist file 
 # The namelist file will be modified by budg.x

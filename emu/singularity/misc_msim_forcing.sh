@@ -6,7 +6,8 @@ if [ -e "PUBLICDIR/emu_type.sh" ]; then
     bash PUBLICDIR/emu_type.sh
 fi
 
-singularity_image=SINGULARITY_IMAGE
+tools_image=TOOLS_IMAGE
+emu_bind="EMU_BIND"
 emu_input_dir=EMU_INPUT_DIR
 
 #=================================
@@ -106,15 +107,15 @@ echo ${finput}   >> ${rundir}/misc_msim_forcing.info
 echo '#!/bin/bash -e' > my_commands.sh && chmod +x my_commands.sh
 echo 'cd /inside_out'  >> my_commands.sh
 
-echo '${emu_dir}/emu/exe/msim_ave6hrly.x <<EOF ' >> my_commands.sh
+echo '${emu_exe:-${emu_dir}/emu/exe}/msim_ave6hrly.x <<EOF ' >> my_commands.sh
 echo '/emu_input_dir/forcing/other/flux-forced/forcing ' >> my_commands.sh
 echo  ${finput}   >> my_commands.sh    
 echo '1992'       >> my_commands.sh
 echo '2017'       >> my_commands.sh
 echo 'EOF'        >> my_commands.sh
 
-singularity exec --bind ${emu_input_dir}:/emu_input_dir:ro --bind ${PWD}:/inside_out \
-     ${singularity_image} /inside_out/my_commands.sh
+singularity exec ${emu_bind} --bind ${emu_input_dir}:/emu_input_dir:ro --bind ${PWD}:/inside_out \
+     ${tools_image} /inside_out/my_commands.sh
 
 #--------------------------
 # Create time-invariant 1992-2017 6-hourly forcing 

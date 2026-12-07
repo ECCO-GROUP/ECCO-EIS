@@ -18,7 +18,8 @@ set -e  # Exit immediately if any command fails
 # Set program specific parameters 
 nprocs=EMU_NPROC
 emu_input_dir=EMU_INPUT_DIR
-singularity_image=SINGULARITY_IMAGE
+tools_image=TOOLS_IMAGE
+emu_bind="EMU_BIND"
 native_mpiexec=NATIVE_MPIEXEC
 
 rundir=YOURDIR
@@ -36,12 +37,12 @@ echo 'cd /inside_out'               >> my_commands.sh
 
 # Do parallel do_budg_flx calculation
 echo 'echo "Running do_budg.x ... " '          >> my_commands.sh
-echo 'ln -sf ${emu_dir}/emu/exe/do_budg.x . '   >> my_commands.sh
+echo 'ln -sf ${emu_exe:-${emu_dir}/emu/exe}/do_budg.x . '   >> my_commands.sh
 echo 'b_ncpus=26 '                             >> my_commands.sh
 echo 'seq $b_ncpus | parallel -j $b_ncpus -u --joblog conv.log "echo {} | ./do_budg.x /emu_input_dir /inside_alt ${b_ncpus} {}" '  >> my_commands.sh
 
-singularity exec --bind ${emu_input_dir}:/emu_input_dir:ro --bind ${PWD}:/inside_out \
-     --bind ${source_dir}:/inside_alt:ro ${singularity_image} /inside_out/my_commands.sh
+singularity exec ${emu_bind} --bind ${emu_input_dir}:/emu_input_dir:ro --bind ${PWD}:/inside_out \
+     --bind ${source_dir}:/inside_alt:ro ${tools_image} /inside_out/my_commands.sh
 
 echo "Completed do_budg.x successfully ... " 
 
@@ -52,13 +53,13 @@ echo 'cd /inside_out'               >> my_commands.sh
 
 # Combine results and do time-integration of tendency 
 echo 'echo "Running do_budg_flx_combine.x ... " '        >> my_commands.sh
-echo 'ln -sf ${emu_dir}/emu/exe/do_budg_flx_combine.x . ' >> my_commands.sh
+echo 'ln -sf ${emu_exe:-${emu_dir}/emu/exe}/do_budg_flx_combine.x . ' >> my_commands.sh
 echo './do_budg_flx_combine.x '                          >> my_commands.sh
 echo 'mkdir parallel '                                   >> my_commands.sh
 echo 'mv *budg*_0* parallel '                            >> my_commands.sh
 
-singularity exec --bind ${emu_input_dir}:/emu_input_dir:ro --bind ${PWD}:/inside_out \
-     --bind ${source_dir}:/inside_alt:ro ${singularity_image} /inside_out/my_commands.sh
+singularity exec ${emu_bind} --bind ${emu_input_dir}:/emu_input_dir:ro --bind ${PWD}:/inside_out \
+     --bind ${source_dir}:/inside_alt:ro ${tools_image} /inside_out/my_commands.sh
 
 echo "Completed do_budg_flx_combine.x successfully ... " 
 

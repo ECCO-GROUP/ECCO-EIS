@@ -7,7 +7,8 @@
 #=================================
 # Set program specific parameters 
 nprocs=EMU_NPROC
-singularity_image=SINGULARITY_IMAGE
+tools_image=TOOLS_IMAGE
+emu_bind="EMU_BIND"
 emu_input_dir=EMU_INPUT_DIR
 native_mpiexec=NATIVE_MPIEXEC
 
@@ -104,8 +105,8 @@ hour26yr=$(grep -i "HOUR26YR_FWD" "mitgcm_timing.nml" | awk -F '=' '{print $2}' 
 echo '#!/bin/bash -e' > my_commands.sh && chmod +x my_commands.sh
 echo 'cd /inside_out'                   >> my_commands.sh
 echo 'cp -f ${emu_dir}/emu/data_emu ./data_msim ' >> my_commands.sh
-singularity exec --bind ${emu_input_dir}:/emu_input_dir:ro --bind ${rundir}:/inside_out \
-     ${singularity_image} /inside_out/my_commands.sh
+singularity exec ${emu_bind} --bind ${emu_input_dir}:/emu_input_dir:ro --bind ${rundir}:/inside_out \
+     ${tools_image} /inside_out/my_commands.sh
 sed -i -e "s|NSTEP_EMU|227903|g" ./data_msim
 
 /bin/mv -f ${start_dir}/pbs_msim.sh_orig ./pbs_msim.sh
@@ -155,15 +156,15 @@ else
 fi
 
 # Copy executable and corresponding data.exch2 file 
-echo "ln -sf \${emu_dir}/emu/exe/nproc/${nprocs}/v4r4_flx.x . "         >> ./my_commands.sh
+echo "ln -sf \${emu_exe:-\${emu_dir}/emu/exe}/nproc/${nprocs}/v4r4_flx.x . "         >> ./my_commands.sh
 echo "ln -sf \${emu_dir}/emu/emu_input/nproc/${nprocs}/data.exch2 . "   >> ./my_commands.sh    
 
 # Create subdirectories according to set up.
 #python3 mkdir_subdir_diags.py
 echo "python3 /emu_input_dir/forcing/input_init/tools/mkdir_subdir_diags.py "  >> ./my_commands.sh    
 
-singularity exec --bind ${emu_input_dir}:/emu_input_dir:ro --bind ${rundir}:/inside_out \
-     ${singularity_image} /inside_out/my_commands.sh
+singularity exec ${emu_bind} --bind ${emu_input_dir}:/emu_input_dir:ro --bind ${rundir}:/inside_out \
+     ${tools_image} /inside_out/my_commands.sh
 
 # ------------------------------------------
 # Modify V4r4 input files with user files

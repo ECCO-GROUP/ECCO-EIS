@@ -14,7 +14,8 @@ umask 022
 #
 #=================================
 
-singularity_image=SINGULARITY_IMAGE
+tools_image=TOOLS_IMAGE
+emu_bind="EMU_BIND"
 emu_input_dir=EMU_INPUT_DIR
 
 echo " "
@@ -51,10 +52,10 @@ echo " "
 
 # Specify objective function 
 echo '/bin/cp -fp ${emu_dir}/emu/data.ecco_adj ./data.ecco' >> my_commands.sh
-echo '${emu_dir}/emu/exe/set_samp.x /emu_input_dir'         >> my_commands.sh
+echo '${emu_exe:-${emu_dir}/emu/exe}/set_samp.x /emu_input_dir'         >> my_commands.sh
 
-singularity exec --bind ${emu_input_dir}:/emu_input_dir:ro --bind ${PWD}:/inside_out \
-     ${singularity_image} /inside_out/my_commands.sh
+singularity exec ${emu_bind} --bind ${emu_input_dir}:/emu_input_dir:ro --bind ${PWD}:/inside_out \
+     ${tools_image} /inside_out/my_commands.sh
 
 echo " "
 echo "Done interactive specification."
@@ -123,7 +124,7 @@ echo 'echo " "   '                                           >> my_commands.sh
 echo 'echo "Sampling reference run ... " '                   >> my_commands.sh
 echo 'frun=/emu_input_dir/emu_ref/diags '                    >> my_commands.sh
 echo 'echo "from: " ${frun} '                                >> my_commands.sh
-echo '${emu_dir}/emu/exe/do_samp.x ${frun} > ./atrb.prt_1 '  >> my_commands.sh
+echo '${emu_exe:-${emu_dir}/emu/exe}/do_samp.x ${frun} > ./atrb.prt_1 '  >> my_commands.sh
 echo 'mv ./samp.out_* ./atrb.tmp_1 '                         >> my_commands.sh
 
 # run with time-mean wind (TAUX & TAUY)
@@ -132,7 +133,7 @@ echo 'echo "Sampling time-mean wind run ... " '              >> my_commands.sh
 echo 'fvar="oceTAUX_oceTAUY" '                               >> my_commands.sh
 echo 'frun=/emu_input_dir/emu_msim/mean_${fvar}/diags '      >> my_commands.sh
 echo 'echo "from: " ${frun} '                                >> my_commands.sh
-echo '${emu_dir}/emu/exe/do_samp.x ${frun} > ./atrb.prt_2 '  >> my_commands.sh
+echo '${emu_exe:-${emu_dir}/emu/exe}/do_samp.x ${frun} > ./atrb.prt_2 '  >> my_commands.sh
 echo 'mv ./samp.out_* ./atrb.tmp_2 '                         >> my_commands.sh
 
 # run with time-mean heat flux (TFLUX & oceQsw)
@@ -141,7 +142,7 @@ echo 'echo "Sampling time-mean heat flux run ... " '         >> my_commands.sh
 echo 'fvar="TFLUX_oceQsw" '                                  >> my_commands.sh
 echo 'frun=/emu_input_dir/emu_msim/mean_${fvar}/diags '      >> my_commands.sh
 echo 'echo "from: " ${frun} '                                >> my_commands.sh
-echo '${emu_dir}/emu/exe/do_samp.x ${frun} > ./atrb.prt_3 '  >> my_commands.sh
+echo '${emu_exe:-${emu_dir}/emu/exe}/do_samp.x ${frun} > ./atrb.prt_3 '  >> my_commands.sh
 echo 'mv ./samp.out_* ./atrb.tmp_3 '                         >> my_commands.sh
 
 # run with time-mean freshwater flux (oceFWflx)
@@ -150,7 +151,7 @@ echo 'echo "Sampling time-mean freshwater flux run ... " '   >> my_commands.sh
 echo 'fvar="oceFWflx" '                                      >> my_commands.sh
 echo 'frun=/emu_input_dir/emu_msim/mean_${fvar}/diags '      >> my_commands.sh
 echo 'echo "from: " ${frun} '                                >> my_commands.sh
-echo '${emu_dir}/emu/exe/do_samp.x ${frun} > ./atrb.prt_4 '  >> my_commands.sh
+echo '${emu_exe:-${emu_dir}/emu/exe}/do_samp.x ${frun} > ./atrb.prt_4 '  >> my_commands.sh
 echo 'mv ./samp.out_* ./atrb.tmp_4 '                         >> my_commands.sh
 
 # run with time-mean salt flux (oceSflux & oceSPflx)
@@ -159,7 +160,7 @@ echo 'echo "Sampling time-mean salt flux run ... " '         >> my_commands.sh
 echo 'fvar="oceSflux_oceSPflx" '                             >> my_commands.sh
 echo 'frun=/emu_input_dir/emu_msim/mean_${fvar}/diags'       >> my_commands.sh
 echo 'echo "from: " ${frun} '                                >> my_commands.sh
-echo '${emu_dir}/emu/exe/do_samp.x ${frun} > ./atrb.prt_5'   >> my_commands.sh
+echo '${emu_exe:-${emu_dir}/emu/exe}/do_samp.x ${frun} > ./atrb.prt_5'   >> my_commands.sh
 echo 'mv ./samp.out_* ./atrb.tmp_5 '                         >> my_commands.sh
 
 # run with time-mean pressure load (sIceLoadPatmPload_nopabar)
@@ -168,7 +169,7 @@ echo 'echo "Sampling time-mean pressure load run ... " '     >> my_commands.sh
 echo 'fvar="sIceLoadPatmPload_nopabar" '                     >> my_commands.sh
 echo 'frun=/emu_input_dir/emu_msim/mean_${fvar}/diags '      >> my_commands.sh
 echo 'echo "from: " ${frun} '                                >> my_commands.sh
-echo '${emu_dir}/emu/exe/do_samp.x ${frun} > ./atrb.prt_6 '  >> my_commands.sh
+echo '${emu_exe:-${emu_dir}/emu/exe}/do_samp.x ${frun} > ./atrb.prt_6 '  >> my_commands.sh
 echo 'mv ./samp.out_* ./atrb.tmp_6 '                         >> my_commands.sh
 
 # run with time-mean initial condition (IC)
@@ -177,7 +178,7 @@ echo 'echo "Sampling time-mean initial condition run ... " ' >> my_commands.sh
 echo 'fvar="IC" '                                            >> my_commands.sh
 echo 'frun=/emu_input_dir/emu_msim/mean_${fvar}/diags '      >> my_commands.sh
 echo 'echo "from: " ${frun} '                                >> my_commands.sh
-echo '${emu_dir}/emu/exe/do_samp.x ${frun} > ./atrb.prt_7 '  >> my_commands.sh
+echo '${emu_exe:-${emu_dir}/emu/exe}/do_samp.x ${frun} > ./atrb.prt_7 '  >> my_commands.sh
 echo 'mv ./samp.out_* ./atrb.tmp_7 '                         >> my_commands.sh
 
 # run with everything time-mean (ALL)
@@ -186,7 +187,7 @@ echo 'echo "Sampling time-mean everything run ... " '        >> my_commands.sh
 echo 'fvar="ALL" '                                           >> my_commands.sh
 echo 'frun=/emu_input_dir/emu_msim/mean_${fvar}/diags '      >> my_commands.sh
 echo 'echo "from: " ${frun} '                                >> my_commands.sh
-echo '${emu_dir}/emu/exe/do_samp.x ${frun} > ./atrb.prt_8 '  >> my_commands.sh
+echo '${emu_exe:-${emu_dir}/emu/exe}/do_samp.x ${frun} > ./atrb.prt_8 '  >> my_commands.sh
 echo 'mv ./samp.out_* ./atrb.tmp_8 '                         >> my_commands.sh
 
 echo 'echo " "   '                                           >> my_commands.sh
@@ -194,10 +195,10 @@ echo 'echo " "   '                                           >> my_commands.sh
 # ------------------------------------------
 # Compute individual contributions
 echo 'echo "Computing individual control contribution ... " ' >> my_commands.sh
-echo '${emu_dir}/emu/exe/do_atrb.x '                          >> my_commands.sh
+echo '${emu_exe:-${emu_dir}/emu/exe}/do_atrb.x '                          >> my_commands.sh
 
-singularity exec --bind ${emu_input_dir}:/emu_input_dir:ro --bind ${PWD}:/inside_out \
-     ${singularity_image} /inside_out/my_commands.sh
+singularity exec ${emu_bind} --bind ${emu_input_dir}:/emu_input_dir:ro --bind ${PWD}:/inside_out \
+     ${tools_image} /inside_out/my_commands.sh
 
 #=================================
 # Move result to output dirctory 

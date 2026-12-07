@@ -556,3 +556,177 @@ def test_check_usage(fake_image):
     make, bin_dir = fake_image
     assert _check(bin_dir, "bogus", make("tools")).returncode == 2
     assert _check(bin_dir, "tools", "/no/such.sif").returncode == 2
+
+
+# ---- Task 6: scripts use two image settings ----
+
+# Every `singularity exec` in emu/singularity/*.sh, in order within each
+# script, with the image it must use: "mitgcm" when it runs or sets up
+# MITgcm (exe/nproc/, v4r4_flx, FRW_OR_ADJ, MPI runs, hello.x), "tools"
+# otherwise. Not covered (stated): sif_create.sh and sif_ad_* (the old
+# emu.sif build), check_images.sh and build_images.sh (image tools),
+# emu/emu_setup.sh (stays on emu.sif), emu/install_access.sh (legacy).
+EXEC_TABLE = {
+    "emu_adj.sh": ["tools", "tools", "tools"],
+    "emu_atrb.sh": ["tools", "tools"],
+    "emu_budg.sh": ["tools", "tools"],
+    "emu_conv.sh": ["tools"],
+    "emu_env.sh": ["mitgcm", "tools", "tools"],
+    "emu_fgrd.sh": ["tools", "tools", "tools"],
+    "emu_hello.sh": ["mitgcm"],
+    "emu_msim.sh": ["tools", "tools"],
+    "emu_samp.sh": ["tools", "tools", "tools"],
+    "emu_trc.sh": ["tools", "tools", "tools"],
+    "misc_mask.sh": ["tools"],
+    "misc_msim_data.sh": ["tools"],
+    "misc_msim_diagnostics.sh": ["tools"],
+    "misc_msim_forcing.sh": ["tools"],
+    "misc_msim_ic.sh": ["tools", "tools", "tools", "tools"],
+    "misc_msim_pickup.sh": ["tools"],
+    "pbs_adj.sh": ["mitgcm", "mitgcm"],
+    "pbs_budg.sh": ["tools", "tools"],
+    "pbs_conv.sh": ["tools"],
+    "pbs_fgrd.sh": ["mitgcm", "tools"],
+    "pbs_msim.sh": ["mitgcm"],
+    "pbs_trc.sh": ["mitgcm", "mitgcm", "tools"],
+}
+NOT_COVERED = {"sif_create.sh", "check_images.sh", "build_images.sh", "emu_compile_mdl.sh",
+               "emu_compile_mdl_wo_ad.sh"}
+# Scripts run inside a container (not themselves calling singularity)
+IN_CONTAINER = ["do_adj_prep.sh", "do_fgrd_pert.sh", "do_trc_prep.sh", "setup_forcing.sh"]
+SHARED_SETUP = [REPO / "emu" / f"setup_{t}.sh" for t in ("adj", "budg", "conv", "samp", "trc")]
+
+
+def _code_lines(path):
+    """(number, text) of a script's non-comment lines, with backslash
+    continuations joined onto the first line.
+    """
+    out, pending, start = [], "", 0
+    for number, line in enumerate(path.read_text().splitlines(), 1):
+        if not pending and line.strip().startswith("#"):
+            continue
+        if not pending:
+            start = number
+        pending += line.rstrip("\\") + " " if line.endswith("\\") else line
+        if not line.endswith("\\"):
+            out.append((start, pending))
+            pending = ""
+    return out
+
+
+def _execs(path):
+    """(line number, text) of each `singularity exec` command in a script."""
+    return [(n, t) for n, t in _code_lines(path) if "singularity exec" in t]
+
+
+def test_exec_table_covers_every_script():
+    found = {p.name for p in SING.glob("*.sh") if _execs(p)} - NOT_COVERED
+    found = {f for f in found if not f.startswith("sif_")}
+    assert found == set(EXEC_TABLE), (found ^ set(EXEC_TABLE))
+
+
+# emu_env.sh's settings logic changes in Task 7 (its execs too)
+TASK7 = {"emu_env.sh"}
+
+
+@pytest.mark.parametrize("script", sorted(EXEC_TABLE))
+def test_each_exec_uses_the_right_image_and_the_bind(script):
+    if script in TASK7:
+        pytest.xfail("emu_env.sh is changed in Task 7")
+    execs = _execs(SING / script)
+    assert len(execs) == len(EXEC_TABLE[script]), [n for n, _ in execs]
+    for (number, text), kind in zip(execs, EXEC_TABLE[script]):
+        assert f"${{{kind}_image}}" in text, f"{script}:{number} should use {kind}_image"
+        other = "tools" if kind == "mitgcm" else "mitgcm"
+        assert f"{other}_image" not in text, f"{script}:{number}"
+        assert "${emu_bind}" in text, f"{script}:{number} lacks ${{emu_bind}}"
+
+
+@pytest.mark.parametrize("script", sorted(EXEC_TABLE))
+def test_no_single_image_setting_left(script):
+    text = (SING / script).read_text()
+    assert "singularity_image" not in text and "SINGULARITY_IMAGE" not in text.replace(
+        "MITGCM_IMAGE", "").replace("TOOLS_IMAGE", "") or script == "emu_env.sh"
+
+
+@pytest.mark.parametrize("script", sorted(set(EXEC_TABLE) - {"emu_env.sh"}))
+def test_settings_come_from_placeholders(script):
+    # Each script names both images and the bind through install-time placeholders
+    text = (SING / script).read_text()
+    kinds = set(EXEC_TABLE[script])
+    for kind in kinds:
+        placeholder = "MITGCM_IMAGE" if kind == "mitgcm" else "TOOLS_IMAGE"
+        assert f"{kind}_image={placeholder}" in text, script
+    assert 'emu_bind="EMU_BIND"' in text, script
+
+
+def test_new_placeholders_dont_contain_old_ones():
+    # emu_env.sh replaces placeholders with plain sed: a new name holding an
+    # old one (e.g. HOST_EMU_DIR -> HOST_/ecco) would be corrupted
+    old = ["PUBLICDIR", "EMU_DIR", "SINGULARITY_IMAGE", "EMU_INPUT_DIR", "NATIVE_MPIEXEC",
+           "BATCH_COMMAND", "EMU_NPROC", "CHOOSE_NODES", "BASE_DIR"]
+    for new in ("MITGCM_IMAGE", "TOOLS_IMAGE", "EMU_BIND"):
+        assert not any(o in new for o in old), new
+
+
+@pytest.mark.parametrize("path", sorted(SING.glob("*.sh")) + SHARED_SETUP,
+                         ids=lambda p: p.name)
+def test_program_paths_have_a_default(path):
+    # Inside the new images programs are under /ecco/exe (emu_exe); emu.sif
+    # and native installs don't set emu_exe, so every path falls back to
+    # ${emu_dir}/emu/exe. Only the build scripts write there.
+    if path.name in NOT_COVERED or path.name.startswith("sif_"):
+        return
+    if path.name in TASK7:
+        pytest.xfail("emu_env.sh is changed in Task 7")
+    for number, line in _code_lines(path):
+        bare = line.replace("${emu_exe:-${emu_dir}/emu/exe}", "").replace(
+            "\\${emu_exe:-\\${emu_dir}/emu/exe}", "")
+        assert "emu/exe" not in bare, f"{path.name}:{number}: {line.strip()}"
+
+
+@pytest.mark.parametrize("path", [SING / s for s in sorted(EXEC_TABLE)]
+                         + [SING / s for s in IN_CONTAINER] + SHARED_SETUP,
+                         ids=lambda p: p.name)
+def test_changed_scripts_pass_bash_n(path):
+    result = _bash_n(path)
+    assert result.returncode == 0, result.stderr
+
+
+def test_shared_setup_scripts_still_work_on_the_host(tmp_path):
+    # Native installs run emu/setup_*.sh on the host with only emu_dir set:
+    # they must copy from ${emu_dir}/emu/exe as before
+    emu_dir = tmp_path / "emu_dir"
+    exe = emu_dir / "emu" / "exe"
+    exe.mkdir(parents=True)
+    for name in ("adj.x", "budg.x", "conv.x", "samp.x", "trc.x"):
+        (exe / name).write_text(name)
+    for name in ("data_emu_niter0", "data.ecco_adj", "data_trc", "pickup_ptracer.meta"):
+        (emu_dir / "emu" / name).write_text(name)
+    for script in SHARED_SETUP:
+        run = tmp_path / f"run_{script.stem}"
+        run.mkdir()
+        env = {k: v for k, v in os.environ.items() if k != "emu_exe"}
+        env["emu_dir"] = str(emu_dir)
+        result = subprocess.run(["bash", str(script)], cwd=run, env=env,
+                                capture_output=True, text=True)
+        assert result.returncode == 0, (script.name, result.stderr)
+        tool = script.stem.split("_")[1]
+        assert (run / f"{tool}.x").exists(), script.name
+        assert (run / f"{tool}.x").read_text() == f"{tool}.x"
+
+
+def test_shared_setup_scripts_use_emu_exe_in_the_new_images(tmp_path):
+    exe = tmp_path / "ecco_exe"
+    exe.mkdir()
+    (exe / "samp.x").write_text("new image")
+    emu_dir = tmp_path / "emu_dir"
+    (emu_dir / "emu").mkdir(parents=True)
+    (emu_dir / "emu" / "data.ecco_adj").write_text("x")
+    run = tmp_path / "run"
+    run.mkdir()
+    env = dict(os.environ, emu_dir=str(emu_dir), emu_exe=str(exe))
+    result = subprocess.run(["bash", str(REPO / "emu" / "setup_samp.sh")], cwd=run, env=env,
+                            capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert (run / "samp.x").read_text() == "new image"

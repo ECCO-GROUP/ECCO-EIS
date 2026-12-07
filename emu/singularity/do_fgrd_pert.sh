@@ -28,7 +28,7 @@ ln -sf ${emu_dir}/emu/data.ecco_fgrd data.ecco
 # Perturbation specified in fgrd_pert.nml, created by 
 # fgrd_spec.f or equivalent.
 
-ln -sf ${emu_dir}/emu/exe/fgrd_pert.x .
+ln -sf ${emu_exe:-${emu_dir}/emu/exe}/fgrd_pert.x .
 
 ./fgrd_pert.x /emu_input_dir/forcing
 

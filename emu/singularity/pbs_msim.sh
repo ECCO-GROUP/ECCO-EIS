@@ -15,7 +15,8 @@ umask 022
 #=================================
 # Set program specific parameters 
 nprocs=EMU_NPROC
-singularity_image=SINGULARITY_IMAGE
+mitgcm_image=MITGCM_IMAGE
+emu_bind="EMU_BIND"
 emu_input_dir=EMU_INPUT_DIR
 native_mpiexec=NATIVE_MPIEXEC
 
@@ -39,7 +40,7 @@ start_time=$(date +%s)
 # ---------------------------
 
 ${native_mpiexec} -np ${nprocs}  --use-hwthread-cpus \
-    singularity exec --bind ${emu_input_dir}:/emu_input_dir:ro --bind ${rundir}:/inside_out ${singularity_image} /inside_out/my_commands.sh
+    singularity exec ${emu_bind} --bind ${emu_input_dir}:/emu_input_dir:ro --bind ${rundir}:/inside_out ${mitgcm_image} /inside_out/my_commands.sh
 
 # ---------------------------
 echo 'after v4r4_flx.x'

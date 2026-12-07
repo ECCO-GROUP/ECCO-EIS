@@ -17,7 +17,7 @@ umask 022
 
 # Set up sampling programs (samp.x, do_samp.x)
 #/bin/cp -fp ${emu_dir}/emu/do_samp.csh do_samp.csh_orig
-/bin/cp -fp ${emu_dir}/emu/exe/samp.x .
+/bin/cp -fp ${emu_exe:-${emu_dir}/emu/exe}/samp.x .
 
 # Set up data.ecco namelist file 
 # The namelist file will be modified by samp.x

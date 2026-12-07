@@ -15,14 +15,15 @@ echo " "
 #=================================
 # Set program specific parameters 
 nprocs=12 
-singularity_image=SINGULARITY_IMAGE
+mitgcm_image=MITGCM_IMAGE
+emu_bind="EMU_BIND"
 native_mpiexec=NATIVE_MPIEXEC
 
 #=================================
 # Run hello.x that's inside singularity image
 
 ${native_mpiexec} -np ${nprocs} \
-    singularity exec --bind .:/inside_out ${singularity_image} /opt/hello.x 
+    singularity exec ${emu_bind} --bind .:/inside_out ${mitgcm_image} /opt/hello.x 
 
 echo " "
 echo "************************************"

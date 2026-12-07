@@ -16,7 +16,7 @@ echo " "
 #echo ${emu_input_dir} > ./input_setup_dir
 
 # Set up program to specify initial tracer distribution (trc.x)
-/bin/ln -sf ${emu_dir}/emu/exe/trc.x .
+/bin/ln -sf ${emu_exe:-${emu_dir}/emu/exe}/trc.x .
 
 # Set up data namelist file to be used by MITgcm (data) 
 # The namelist files will be modified by trc.x

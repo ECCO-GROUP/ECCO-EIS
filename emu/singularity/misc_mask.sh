@@ -5,7 +5,8 @@ if [ -e "PUBLICDIR/emu_type.sh" ]; then
     bash PUBLICDIR/emu_type.sh
 fi
 
-singularity_image=SINGULARITY_IMAGE
+tools_image=TOOLS_IMAGE
+emu_bind="EMU_BIND"
 emu_input_dir=EMU_INPUT_DIR
 
 #=================================
@@ -64,10 +65,10 @@ ls -al ${rundir} > before.txt
 /bin/rm -f my_commands.sh
 echo '#!/bin/bash -e' > my_commands.sh && chmod +x my_commands.sh
 echo 'cd /inside_out'                             >> my_commands.sh
-echo '${emu_dir}/emu/exe/mask.x  /emu_input_dir ' >> my_commands.sh
+echo '${emu_exe:-${emu_dir}/emu/exe}/mask.x  /emu_input_dir ' >> my_commands.sh
 
-singularity exec --bind ${emu_input_dir}:/emu_input_dir:ro --bind ${PWD}:/inside_out \
-     ${singularity_image} /inside_out/my_commands.sh
+singularity exec ${emu_bind} --bind ${emu_input_dir}:/emu_input_dir:ro --bind ${PWD}:/inside_out \
+     ${tools_image} /inside_out/my_commands.sh
 
 #--------------------------
 # End

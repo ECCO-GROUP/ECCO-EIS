@@ -23,7 +23,9 @@ umask 022
 #=================================
 # Set program specific parameters 
 nprocs=EMU_NPROC
-singularity_image=SINGULARITY_IMAGE
+mitgcm_image=MITGCM_IMAGE
+tools_image=TOOLS_IMAGE
+emu_bind="EMU_BIND"
 emu_input_dir=EMU_INPUT_DIR
 native_mpiexec=NATIVE_MPIEXEC
 
@@ -51,15 +53,15 @@ start_time=$(date +%s)
 /bin/rm -f my_commands.sh 
 echo '#!/bin/bash -e' > my_commands.sh && chmod +x my_commands.sh
 echo 'cd /inside_out' >> my_commands.sh
-echo "ln -sf \${emu_dir}/emu/exe/nproc/${nprocs}/v4r4_flx.x . "  >> my_commands.sh
+echo "ln -sf \${emu_exe:-\${emu_dir}/emu/exe}/nproc/${nprocs}/v4r4_flx.x . "  >> my_commands.sh
 echo "ln -sf \${emu_dir}/emu/emu_input/nproc/${nprocs}/data.exch2 . "        >> my_commands.sh    
 echo "./v4r4_flx.x  "                                                      >> my_commands.sh    
 
 #${native_mpiexec} -np ${nprocs} --hostfile ./my_machine_file \
-#    singularity exec --bind ${emu_input_dir}:/emu_input_dir:ro --bind ${rundir}:/inside_out ${singularity_image} /inside_out/my_commands.sh
+#    singularity exec ${emu_bind} --bind ${emu_input_dir}:/emu_input_dir:ro --bind ${rundir}:/inside_out ${mitgcm_image} /inside_out/my_commands.sh
 
 ${native_mpiexec} -np ${nprocs}  --use-hwthread-cpus \
-    singularity exec --bind ${emu_input_dir}:/emu_input_dir:ro --bind ${rundir}:/inside_out ${singularity_image} /inside_out/my_commands.sh
+    singularity exec ${emu_bind} --bind ${emu_input_dir}:/emu_input_dir:ro --bind ${rundir}:/inside_out ${mitgcm_image} /inside_out/my_commands.sh
 
 echo 'Sucessfully ran MITgcm (v4r4_flx.x) ... '
 
@@ -72,10 +74,10 @@ echo 'Computing forward gradient by fgrd.x ... '
 /bin/rm -f my_commands.sh
 echo '#!/bin/bash -e' > my_commands.sh && chmod +x my_commands.sh
 echo 'cd /inside_out'                       >> my_commands.sh
-echo 'ln -sf ${emu_dir}/emu/exe/fgrd.x .'    >> my_commands.sh
+echo 'ln -sf ${emu_exe:-${emu_dir}/emu/exe}/fgrd.x .'    >> my_commands.sh
 echo 'fgrd.x /emu_input_dir'        >> my_commands.sh
 
-singularity exec --bind EMU_REF:/emu_input_dir:ro --bind ${rundir}:/inside_out ${singularity_image} /inside_out/my_commands.sh 
+singularity exec ${emu_bind} --bind EMU_REF:/emu_input_dir:ro --bind ${rundir}:/inside_out ${tools_image} /inside_out/my_commands.sh 
 
 echo 'Successfully computed forward gradient  ... '
 
