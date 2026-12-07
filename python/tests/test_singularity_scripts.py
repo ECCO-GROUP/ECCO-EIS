@@ -164,3 +164,95 @@ def test_image_build_options_relocate_everything(tmp_path, fake_build):
 def test_unknown_option_stops(tmp_path, fake_build):
     _, result, _ = _run_compile(tmp_path, fake_build, "--bogus")
     assert result.returncode != 0 and "--bogus" in result.stdout + result.stderr
+
+
+# ---- Task 2: image definitions ----
+
+TOOLS_DEF = SING / "sif_tools.def"
+MITGCM_DEF = SING / "sif_mitgcm.def"
+
+
+def _sections(path):
+    """{section name: text} of a Singularity .def file (%post, %files, ...);
+    the header (before the first %section) is under "header".
+    """
+    sections, name, lines = {}, "header", []
+    for line in path.read_text().splitlines():
+        if line.startswith("%"):
+            sections[name] = "\n".join(lines)
+            name, lines = line.split()[0][1:], []
+        else:
+            lines.append(line)
+    sections[name] = "\n".join(lines)
+    return sections
+
+
+@pytest.mark.parametrize("path", [TOOLS_DEF, MITGCM_DEF])
+def test_def_takes_source_from_the_archive_not_main(path):
+    # The source is the archive of the tested commit (a build argument),
+    # never a fresh clone of ECCO-EIS main as sif.def does
+    s = _sections(path)
+    assert "{{ emu_src }}" in s["files"]
+    assert "github.com/ECCO-GROUP/ECCO-EIS" not in path.read_text()
+
+
+@pytest.mark.parametrize("path, image", [(TOOLS_DEF, "tools"), (MITGCM_DEF, "mitgcm")])
+def test_def_environment_and_labels(path, image):
+    s = _sections(path)
+    env = s["environment"]
+    assert "export emu_dir=/ecco" in env and "export emu_exe=/ecco/exe" in env
+    assert "export emu_input_dir=/emu_input_dir" in env
+    labels = s["labels"]
+    assert f"org.ecco.emu.image {image}" in labels
+    assert "org.ecco.emu.release v4r4-llc90-flux" in labels
+    assert "org.ecco.emu.version {{ emu_version }}" in labels
+    # The mount points the scripts bind to, including the host EMU directory
+    for mount in ("/ecco/emu", "/emu_input_dir", "/inside_out", "/inside_alt"):
+        assert f"mkdir -p {mount}" in s["post"] or mount in s["post"]
+
+
+def test_tools_def_packages_and_contents():
+    post = _sections(TOOLS_DEF)["post"]
+    for package in ("gfortran", "make", "python3", "parallel", "locales"):
+        assert package in post, package
+    assert "make all" in post
+    # Only the programs are kept: the source tree is deleted afterwards
+    assert "rm -rf /opt/emu_src" in post
+    # No MPI in the tools image
+    for word in ("OMPI_", "openmpi", "mpif77", "mpiexec"):
+        assert word not in post, word
+
+
+def test_mitgcm_def_builds_outside_ecco_and_removes_taf_output():
+    s = _sections(MITGCM_DEF)
+    post, files = s["post"], s["files"]
+    assert "{{ nproc_tar }}" in files
+    assert "python3" in post and "OMPI_VERSION=4.1.5" in post  # same OpenMPI as emu.sif
+    # Every nproc, built in /opt/build into /ecco/exe/nproc, nothing copied into the source
+    assert "for nproc in 13 36 48 68 72 96 192 360" in post
+    assert "--src /opt/emu_src --build /opt/build --out /ecco/exe/nproc --no-copy-input" in post
+    assert "EMU_TAF_DIR=/opt/nproc" in post
+    # The TAF output, the build tree and the source are removed in %post
+    for path in ("/opt/nproc.tar", "/opt/nproc", "/opt/build", "/opt/emu_src"):
+        assert f"rm -rf {path}" in post, path
+    removal = post.index("rm -rf /opt/nproc")
+    assert post.index("--src /opt/emu_src") < removal
+    # No analysis programs: no `make all` of EMU's Makefile
+    assert "make all" not in post
+    assert "org.ecco.emu.config {{ config_commit }}" in s["labels"]
+    assert "org.ecco.emu.taf_md5 {{ taf_md5 }}" in s["labels"]
+
+
+def test_mitgcm_def_never_puts_taf_output_under_ecco():
+    post = _sections(MITGCM_DEF)["post"]
+    for line in post.splitlines():
+        if "ad_taf_output" in line or "nproc.tar" in line:
+            assert "/ecco" not in line, line
+
+
+@pytest.mark.parametrize("path", [TOOLS_DEF, MITGCM_DEF])
+def test_def_base_image_comes_from_docker_hub(path):
+    # penguin can't reach the Sylabs library (library://, used by sif.def);
+    # the same Ubuntu 22.04 comes from Docker Hub
+    header = _sections(path)["header"]
+    assert "Bootstrap: docker" in header and "From: ubuntu:22.04" in header

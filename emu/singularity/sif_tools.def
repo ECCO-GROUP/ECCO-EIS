@@ -1,0 +1,62 @@
+Bootstrap: docker
+From: ubuntu:22.04
+
+# EMU tools image (emu-tools): EMU's Fortran analysis programs only.
+# No MPI, no MITgcm, no EMU scripts or namelists (those come from the
+# host's EMU directory, bound at /ecco/emu at run time). Built by
+# build_images.sh from an archive of a committed ECCO-EIS version:
+#   singularity build --fakeroot \
+#     --build-arg emu_src=<archive.tar> --build-arg emu_version=<git describe> \
+#     emu-tools-<version>.sif sif_tools.def
+
+%arguments
+    emu_src=emu_src.tar
+    emu_version=unknown
+
+%files
+    {{ emu_src }} /opt/emu_src.tar
+
+%environment
+    export emu_dir=/ecco
+    export emu_exe=/ecco/exe
+    export emu_input_dir=/emu_input_dir
+    export out_dir=/inside_out
+    export alt_dir=/inside_alt
+    export PATH=./:$PATH
+
+%post
+    set -x
+    # Packages: the compiler EMU's Makefile uses (f95 = gfortran), and
+    # what the scripts run inside the container around the programs
+    # (python3 for the diagnostics directories, GNU parallel for the
+    # parallel conv/budg steps, the locale as in emu.sif)
+    apt-get update && apt-get install -y gfortran make python3 parallel locales file
+    locale-gen en_US.UTF-8
+    update-locale LANG=en_US.UTF-8
+
+    # Mount points: inputs, run directory, alternate directory, and the
+    # host's EMU directory (scripts and namelists)
+    mkdir -p /emu_input_dir /inside_out /inside_alt /ecco/emu
+
+    # Compile EMU's analysis programs from the archived source
+    mkdir -p /opt/emu_src
+    tar -xf /opt/emu_src.tar -C /opt/emu_src
+    cd /opt/emu_src/emu
+    mkdir -p exe
+    make all
+
+    # Keep only the programs, in /ecco/exe (not /ecco/emu, which is a mount point)
+    mkdir -p /ecco/exe
+    cp -p exe/*.x /ecco/exe/
+    rm -rf /opt/emu_src /opt/emu_src.tar
+    apt-get clean
+
+%labels
+    org.ecco.emu.image tools
+    org.ecco.emu.release v4r4-llc90-flux
+    org.ecco.emu.version {{ emu_version }}
+
+%help
+    EMU tools image: EMU's Fortran analysis programs (/ecco/exe/*.x).
+    Used with the EMU MITgcm image and the host's EMU directory bound at
+    /ecco/emu.

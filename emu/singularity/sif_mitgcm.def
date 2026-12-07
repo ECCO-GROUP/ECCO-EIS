@@ -1,0 +1,109 @@
+Bootstrap: docker
+From: ubuntu:22.04
+
+# EMU MITgcm image (emu-mitgcm-v4r4): OpenMPI and the MITgcm programs
+# EMU runs (forward, adjoint, offline tracer and its adjoint) for each
+# nproc, nothing else. The adjoint is compiled from TAF output that was
+# generated elsewhere (nproc.tar); TAF itself is not run. nproc.tar,
+# the EMU source and the build tree are removed before the image is
+# sealed, so only compiled programs remain. Built by build_images.sh:
+#   singularity build --fakeroot \
+#     --build-arg emu_src=<archive.tar> --build-arg nproc_tar=<nproc.tar> \
+#     --build-arg emu_version=<git describe> --build-arg config_commit=f1815e0 \
+#     --build-arg taf_md5=<md5 of nproc.tar> \
+#     emu-mitgcm-v4r4-<version>.sif sif_mitgcm.def
+
+%arguments
+    emu_src=emu_src.tar
+    nproc_tar=nproc.tar
+    emu_version=unknown
+    config_commit=f1815e0
+    taf_md5=unknown
+
+%files
+    {{ emu_src }} /opt/emu_src.tar
+    {{ nproc_tar }} /opt/nproc.tar
+
+%environment
+    export OMPI_DIR=/opt/ompi
+    export SINGULARITY_OMPI_DIR=$OMPI_DIR
+    export SINGULARITYENV_APPEND_PATH=$OMPI_DIR/bin
+    export SINGULARITYENV_APPEND_LD_LIBRARY_PATH=$OMPI_DIR/lib
+
+    export PATH=./:$OMPI_DIR/bin:$PATH
+    export LD_LIBRARY_PATH=$OMPI_DIR/lib:$LD_LIBRARY_PATH
+    export MANPATH=$OMPI_DIR/share/man:$MANPATH
+
+    export emu_dir=/ecco
+    export emu_exe=/ecco/exe
+    export emu_input_dir=/emu_input_dir
+    export out_dir=/inside_out
+    export alt_dir=/inside_alt
+
+%post
+    set -x
+    # Packages as in emu.sif's build (compilers, git, OpenMPI build
+    # tools), plus python3, which the scripts run inside the container
+    apt-get update && apt-get install -y wget git bash gcc gfortran g++ make file bzip2
+    apt-get install -y csh tcsh python3 parallel locales time
+    locale-gen en_US.UTF-8
+    update-locale LANG=en_US.UTF-8
+
+    # Mount points: inputs, run directory, alternate directory, and the
+    # host's EMU directory (scripts and namelists)
+    mkdir -p /emu_input_dir /inside_out /inside_alt /ecco/emu
+
+    # OpenMPI 4.1.5, as in emu.sif (the host's OpenMPI must match it)
+    export OMPI_DIR=/opt/ompi
+    export OMPI_VERSION=4.1.5
+    export OMPI_URL="https://download.open-mpi.org/release/open-mpi/v4.1/openmpi-$OMPI_VERSION.tar.bz2"
+    mkdir -p /opt/ompi_build
+    cd /opt/ompi_build
+    wget -O openmpi-$OMPI_VERSION.tar.bz2 $OMPI_URL
+    tar -xjf ./openmpi-$OMPI_VERSION.tar.bz2
+    cd /opt/ompi_build/openmpi-$OMPI_VERSION && ./configure --prefix=$OMPI_DIR && make install
+    rm -rf /opt/ompi_build
+    export PATH=$OMPI_DIR/bin:$PATH
+    export LD_LIBRARY_PATH=$OMPI_DIR/lib:$LD_LIBRARY_PATH
+
+    # EMU source (for emu_compile_mdl.sh, the per-nproc SIZE.h, hello.f)
+    # and the TAF output, both only for this build
+    mkdir -p /opt/emu_src
+    tar -xf /opt/emu_src.tar -C /opt/emu_src
+    cd /opt
+    tar -xf /opt/nproc.tar
+
+    # MPI test program (emu_hello.sh)
+    cp /opt/emu_src/emu/singularity/hello.f /opt/hello.f
+    cd /opt && mpif77 -o hello.x hello.f && rm -f /opt/hello.f
+
+    # MITgcm for every nproc, built in /opt/build into /ecco/exe/nproc/<N>,
+    # from MITgcm checkpoint66g and the pinned configuration commit
+    export EMU_CONFIG_COMMIT={{ config_commit }}
+    export EMU_TAF_DIR=/opt/nproc
+    for nproc in 13 36 48 68 72 96 192 360; do
+        echo "$nproc" | /opt/emu_src/emu/singularity/emu_compile_mdl.sh \
+            --src /opt/emu_src --build /opt/build --out /ecco/exe/nproc --no-copy-input
+    done
+
+    # Remove the TAF output, the build tree and the EMU source: only the
+    # compiled programs stay in the image
+    rm -rf /opt/nproc.tar
+    rm -rf /opt/nproc
+    rm -rf /opt/build
+    rm -rf /opt/emu_src /opt/emu_src.tar
+    apt-get clean
+
+%labels
+    org.ecco.emu.image mitgcm
+    org.ecco.emu.release v4r4-llc90-flux
+    org.ecco.emu.version {{ emu_version }}
+    org.ecco.emu.mitgcm checkpoint66g
+    org.ecco.emu.config {{ config_commit }}
+    org.ecco.emu.taf_md5 {{ taf_md5 }}
+    org.ecco.emu.nproc 13 36 48 68 72 96 192 360
+
+%help
+    EMU MITgcm image: OpenMPI 4.1.5 and MITgcm for ECCO V4r4 flux-forced
+    (/ecco/exe/nproc/<N>/{v4r4_flx,v4r4_flx_ad,trc,trc_ad}.x). Used with
+    the EMU tools image and the host's EMU directory bound at /ecco/emu.
