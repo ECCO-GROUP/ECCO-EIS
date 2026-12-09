@@ -24,3 +24,64 @@ This shell script will
 
 ===========================================
 
+
+===========================================
+Split images (Version 2.0, optional): MITgcm image + tools image
+===========================================
+
+Instead of the single emu.sif, EMU can run with two images:
+
+  emu-mitgcm-v4r4-<version>.sif  OpenMPI 4.1.5 and the MITgcm programs
+                                 EMU runs (v4r4_flx, v4r4_flx_ad, trc,
+                                 trc_ad) for nproc 13 36 48 68 72 96 192
+                                 360, from MITgcm checkpoint66g and
+                                 ECCO-v4-Configurations commit f1815e0.
+  emu-tools-<version>.sif        EMU's Fortran analysis programs (samp.x,
+                                 adj.x, conv.x, budg.x, ...).
+
+EMU's scripts and namelists are no longer inside an image: they are
+read from an EMU directory on the host (a copy of ECCO-EIS, e.g. from
+`git archive`), which the scripts bind into the containers at
+/ecco/emu. So a change to an analysis program needs only a new tools
+image (minutes), and a change to a script or namelist no image at all;
+the MITgcm image is rebuilt only when the model changes. Results are
+identical to emu.sif's (all 8 reference examples, file by file).
+
+emu.sif keeps working unchanged; the split images are opt-in.
+
+----------------
+Building them
+----------------
+
+Both are built from a committed version of an ECCO-EIS checkout, with
+`singularity build --fakeroot` (SingularityCE 4.x; the account needs
+entries in /etc/subuid and /etc/subgid):
+
+   emu/singularity/build_images.sh tools  --out DIR
+   emu/singularity/build_images.sh mitgcm --out DIR --nproc-tar PATH/nproc.tar
+
+The MITgcm image compiles its adjoint from TAF output generated
+elsewhere (nproc.tar: nproc/<N>/ad_taf_output.f); TAF is not run, so no
+TAF licence is needed for the build, but nproc.tar must not be shared.
+build_images.sh only reads it: the image is sealed without it, the
+build's scratch directory (on local disk, $EMU_BUILD_SCRATCH, default
+/var/tmp) is removed even if the build fails, and compiler messages
+quoting TAF output are removed from the kept log. The tools image
+takes a few minutes, the MITgcm image about 2.5 hours.
+
+Check a built image (programs, libraries, commands, no TAF output,
+labels) with
+
+   emu/singularity/check_images.sh tools  DIR/emu-tools-<version>.sif
+   emu/singularity/check_images.sh mitgcm DIR/emu-mitgcm-v4r4-<version>.sif
+
+----------------
+Using them
+----------------
+
+Run install_emu_access.sh as usual and give the MITgcm image when it
+asks for the image. It recognises it by its label and then also asks
+for the tools image and for the EMU directory (the directory containing
+emu/; its path must not contain spaces or | & # :). The rest of the
+questions are the same as for emu.sif. emu_type.sh then shows both
+images and their versions at every launch.

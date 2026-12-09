@@ -35,6 +35,17 @@ Version 2.0 (11/18/2026)
       (sky_ele); both have 40 cores per node, so node counts are
       unchanged,
 
+   e) Added an option to run the Singularity version with two images
+      instead of emu.sif (singularity/sif_create_README): a MITgcm
+      image with only OpenMPI and the MITgcm programs, and a tools
+      image with EMU's Fortran analysis programs, built by
+      singularity/build_images.sh; EMU's scripts and namelists are read
+      from an EMU directory on the host. Changes to the analysis
+      programs or scripts no longer require rebuilding the MITgcm
+      image. The MITgcm build now uses a fixed ECCO-v4-Configurations
+      commit (f1815e0) instead of the latest one. Results are identical
+      to emu.sif's; installs with emu.sif work as before,
+
 Version 1.2a (12/16/2025)
    a) For clarity, re-ordered "monthly/daily" prompt in Sampling
      (samp) and Attribution (atrb) Tools, 
