@@ -133,4 +133,5 @@ dmypy.json
 
 # TAF-generated output: license forbids sharing it (see CLAUDE.md)
 ad_taf_output.f
+ad_input_code.f
 nproc.tar

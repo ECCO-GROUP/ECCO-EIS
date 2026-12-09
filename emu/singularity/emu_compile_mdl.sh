@@ -127,6 +127,7 @@ if [ ! -d "$build_dir" ]; then
         echo "emu_compile_mdl.sh: ECCO-v4-Configurations has no commit $config_commit" >&2
         exit 1
     fi
+    git -C ECCO-v4-Configurations rev-parse --short=7 HEAD > "$build_dir/CONFIG_COMMIT"
 
 # 5) Extract flux-forced configuration of the model.
     mv ECCO-v4-Configurations/ECCOv4\ Release\ 4/flux-forced .
@@ -145,9 +146,15 @@ else
     cd "$build_dir"/MITgcm/V4r4/flux-forced
 fi 
 
-# Record the model source used, next to the executables
+# Record the model source used, next to the executables (the commit
+# recorded when the configuration was cloned; "unknown" for an older build tree)
+if [ -f "$build_dir/CONFIG_COMMIT" ]; then
+    used_commit=$(cat "$build_dir/CONFIG_COMMIT")
+else
+    used_commit=unknown
+fi
 echo "MITgcm checkpoint66g" > ${exedir}/BUILD_SOURCES
-echo "ECCO-v4-Configurations ${config_commit}" >> ${exedir}/BUILD_SOURCES
+echo "ECCO-v4-Configurations ${used_commit}" >> ${exedir}/BUILD_SOURCES
 
 # 7) Set MPI_INC_DIR for MITgcm compilation 
 export MPI_INC_DIR='/opt/ompi/include'

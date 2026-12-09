@@ -40,7 +40,7 @@ From: ubuntu:22.04
 
     # Compile EMU's analysis programs from the archived source
     mkdir -p /opt/emu_src
-    tar -xf /opt/emu_src.tar -C /opt/emu_src
+    tar --no-same-owner -xf /opt/emu_src.tar -C /opt/emu_src
     cd /opt/emu_src/emu
     mkdir -p exe
     make all

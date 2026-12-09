@@ -83,16 +83,27 @@ log=$out/build_${image}_$(date +%Y%m%d-%H%M).log
 # Scratch on local disk, removed on any exit
 scratch_root=${EMU_BUILD_SCRATCH:-/var/tmp}
 fstype=$(stat -f -c %T "$scratch_root" 2>/dev/null)
-if [[ $fstype == nfs* || $fstype == lustre || $fstype == autofs ]]; then
+if [[ $fstype == nfs* || $fstype == lustre || $fstype == autofs || $fstype == gpfs || $fstype == fuseblk || $fstype == cifs || $fstype == smb* ]]; then
     echo "build_images.sh: scratch $scratch_root is on $fstype; fakeroot builds need local disk (set EMU_BUILD_SCRATCH)" >&2
     exit 2
 fi
+# Earlier builds' scratch left behind (killed builds skip the cleanup)
+for stale in "$scratch_root"/emu_build.*; do
+    [[ -d $stale && -O $stale ]] && \
+        echo "build_images.sh: WARNING: $stale is left from an earlier build and may hold TAF output; remove it" >&2
+done
 scratch=$(mktemp -d "$scratch_root/emu_build.XXXXXX") || exit 2
 cleanup() {
     # The scratch holds the image's root filesystem (with the TAF output
-    # during a MITgcm build) and the full log: remove all of it
-    chmod -R u+w "$scratch" 2>/dev/null
-    rm -rf "$scratch"
+    # during a MITgcm build) and the full log: remove all of it, and say
+    # so loudly if that wasn't possible
+    ${EMU_BUILD_CHMOD:-chmod} -R u+w "$scratch" 2>/dev/null
+    rm -rf "$scratch" 2>/dev/null
+    if [[ -e $scratch ]]; then
+        echo "build_images.sh: WARNING: scratch $scratch could not be removed;" \
+             "it may hold TAF output: remove it (e.g. with singularity cache clean or" \
+             "the system administrator)" >&2
+    fi
 }
 trap cleanup EXIT
 mkdir -p "$scratch/tmp" "$scratch/cache"
@@ -118,17 +129,32 @@ status=$?
 #---------------------------------
 # Keep the log without lines quoting TAF output: a gfortran message
 # about ad_taf_output.f is its location line, then blank, source
-# (" 1234 | ...") and marker ("      |   1") lines, ending with the
-# Warning:/Error: line; drop that whole block, and any other line
-# naming the file
+# (" 1234 | ...") and marker ("      |   1") lines, with "......" between
+# excerpts, ending with the Warning:/Error: line; drop that whole block
+# (lines that only name the files, e.g. make commands, stay). Fail safe:
+# if a TAF block ends on
+# a line of an unknown kind, a source excerpt after it may still be TAF
+# source, so it is counted as suspect and the log is not kept.
 awk '
-    in_block && (/^[[:space:]]*$/ || /^[[:space:]]*[0-9]*[[:space:]]*\|/) { dropped++; next }
+    function excerpt(line) { return line ~ /^[[:space:]]*[0-9]*[[:space:]]*\|/ }
+    in_block && (/^[[:space:]]*$/ || excerpt($0) || /^\.\.\.\.\.\.$/) { dropped++; next }
     in_block && /^(Warning|Error|Fatal Error):/ { in_block = 0; dropped++; next }
-    in_block { in_block = 0 }
-    /ad_taf_output\.f/ { in_block = 1; dropped++; next }
+    in_block { in_block = 0; after_taf = 1 }
+    /(ad_taf_output|ad_input_code)\.f:[0-9]+(:[0-9]+)?:/ { in_block = 1; after_taf = 0; dropped++; next }
+    after_taf && excerpt($0) { suspect++; next }
+    after_taf && (/^[^[:space:]]+:[0-9]+:[0-9]+:$/ || /^(Warning|Error|Fatal Error):/) { after_taf = 0 }
     { print }
-    END { printf "[build_images.sh: %d lines from TAF output removed]\n", dropped }
+    END {
+        printf "[build_images.sh: %d lines from TAF output removed]\n", dropped
+        if (suspect) printf "[build_images.sh: %d SUSPECT lines]\n", suspect
+    }
 ' "$scratch/build.log" > "$log"
+if grep -q "SUSPECT lines\]$" "$log"; then
+    rm -f "$log"
+    echo "build_images.sh: the build log may still quote TAF output after filtering;" \
+         "it was not kept (look at the full log in scratch before this script exits)" >&2
+    exit 1
+fi
 
 if [[ $status -ne 0 ]]; then
     echo "build_images.sh: the build failed (exit $status); see $log" >&2

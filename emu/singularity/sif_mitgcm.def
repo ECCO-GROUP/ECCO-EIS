@@ -60,7 +60,7 @@ From: ubuntu:22.04
     mkdir -p /opt/ompi_build
     cd /opt/ompi_build
     wget -O openmpi-$OMPI_VERSION.tar.bz2 $OMPI_URL
-    tar -xjf ./openmpi-$OMPI_VERSION.tar.bz2
+    tar --no-same-owner -xjf ./openmpi-$OMPI_VERSION.tar.bz2
     cd /opt/ompi_build/openmpi-$OMPI_VERSION && ./configure --prefix=$OMPI_DIR && make install
     rm -rf /opt/ompi_build
     export PATH=$OMPI_DIR/bin:$PATH
@@ -69,9 +69,9 @@ From: ubuntu:22.04
     # EMU source (for emu_compile_mdl.sh, the per-nproc SIZE.h, hello.f)
     # and the TAF output, both only for this build
     mkdir -p /opt/emu_src
-    tar -xf /opt/emu_src.tar -C /opt/emu_src
+    tar --no-same-owner -xf /opt/emu_src.tar -C /opt/emu_src
     cd /opt
-    tar -xf /opt/nproc.tar
+    tar --no-same-owner -xf /opt/nproc.tar
 
     # MPI test program (emu_hello.sh)
     cp /opt/emu_src/emu/singularity/hello.f /opt/hello.f

@@ -50,8 +50,10 @@ case "$1" in
         touch "$d/code_offline_ptracer/OFFLINE_OPTIONS.h.fwd" "$d/code_offline_ptracer/OFFLINE_OPTIONS.h.adj"
     fi ;;
   -C|checkout)
-    # git [-C DIR] checkout [-q] COMMIT: fail for the made-up commit "missing0"
-    case " $* " in *" missing0 "*) exit 1 ;; esac ;;
+    # git [-C DIR] checkout [-q] COMMIT: fail for the made-up commit "missing0";
+    # git -C DIR rev-parse --short=7 HEAD: the commit checked out
+    case " $* " in *" missing0 "*) exit 1 ;; esac
+    case " $* " in *" rev-parse "*) r=${{FAKE_REV:-f1815e0aaaaaaaaaaaaa}}; echo "${{r:0:7}}" ;; esac ;;
   rev-parse) echo "${{FAKE_REV:-f1815e0aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}}" ;;
 esac
 exit 0
@@ -310,6 +312,15 @@ echo ""
 echo " 1234 |       adfoo = adbar * 2.0d0"
 echo "      |                                                                        1"
 echo "Warning: Unused variable 'adfoo' declared at (1) [-Wunused-variable]"
+# A message with two source excerpts (gfortran separates them with ......)
+echo "ad_taf_output.f:2487:45:"
+echo ""
+echo " 2481 |      &   SECRET_A, dummyR8, var,"
+echo "      |                                                2"
+echo "......"
+echo " 2487 |      &   SECRET_B,  var, dummyR4,"
+echo "      |                                             1"
+echo "Warning: Type mismatch between actual argument at (1) and actual argument at (2)"
 echo "INFO:    Build complete"
 [ -n "$FAKE_BUILD_FAIL" ] && exit 1
 # `singularity build [options] IMAGE DEF`: the image is the next-to-last argument
@@ -392,7 +403,8 @@ def test_kept_log_has_no_taf_source(mini_repo, fake_singularity, tmp_path):
     text = log.read_text()
     assert "Build complete" in text and "make adall" in text
     assert "ad_taf_output.f:" not in text and "adfoo" not in text
-    assert "5 lines from TAF output removed" in text
+    assert "SECRET_A" not in text and "SECRET_B" not in text
+    assert "13 lines from TAF output removed" in text
 
 
 def test_failed_build_still_removes_scratch(mini_repo, fake_singularity, tmp_path):
@@ -988,3 +1000,118 @@ def test_emu_type_refuses_bad_settings(install_env, settings, message):
     r = _emu_type(e, text + _common(e))
     assert r.returncode == 1, r.stdout
     assert message in r.stdout
+
+
+
+# ---- fixes from the Phase 2 review (2026-12-09) ----
+
+def test_log_is_refused_if_taf_source_survives_the_filter(mini_repo, fake_singularity, tmp_path):
+    # Fail safe: an unknown line inside a TAF message block ends the block
+    # early; a source excerpt after it may be TAF source, so the log is
+    # not kept
+    bin_dir, record, scratch = fake_singularity
+    fake = bin_dir / "singularity"
+    fake.write_text(fake.read_text().replace(
+        'echo "INFO:    Build complete"',
+        'echo "ad_taf_output.f:9:7:"; echo ""; echo " 9 |  x = 1"; '
+        'echo "note: some new gfortran annotation"; '
+        'echo " 9999 |      SECRET_C = 1"; echo "      |   1"; '
+        'echo "Warning: something"; echo "INFO:    Build complete"'))
+    out = tmp_path / "out"
+    result, _, _ = _run_build(mini_repo, fake_singularity, tmp_path, "tools", "--out", str(out))
+    assert result.returncode == 1 and "TAF" in result.stderr
+    for log in out.glob("*.log"):
+        assert "SECRET_C" not in log.read_text()
+
+
+def test_def_unpacks_without_keeping_owners():
+    # nproc.tar's files belong to another user; unpacked as fakeroot root,
+    # tar would keep that owner, which maps to a subuid on the host that
+    # the cleanup can't remove
+    for path in (TOOLS_DEF, MITGCM_DEF):
+        for line in _sections(path)["post"].splitlines():
+            if line.strip().startswith("tar -x"):
+                assert "--no-same-owner" in line, (path.name, line)
+
+
+def test_cleanup_failure_is_reported(mini_repo, fake_singularity, tmp_path):
+    # If the scratch can't be removed (files of another owner), say so loudly
+    bin_dir, record, scratch = fake_singularity
+    fake = bin_dir / "singularity"
+    fake.write_text(fake.read_text().replace(
+        'echo "INFO:    Build complete"',
+        'mkdir -p "$SINGULARITY_TMPDIR/stuck" && touch "$SINGULARITY_TMPDIR/stuck/f" && '
+        'chmod 500 "$SINGULARITY_TMPDIR/stuck"; echo "INFO:    Build complete"'))
+    env = {"EMU_BUILD_CHMOD": "true"}  # stop the cleanup's chmod, so rm fails
+    result, _, _ = _run_build(mini_repo, fake_singularity, tmp_path, "tools",
+                              "--out", str(tmp_path / "out"), env=env)
+    assert "could not be removed" in result.stderr
+    for d in scratch.iterdir():
+        subprocess.run(["chmod", "-R", "u+w", str(d)])
+
+
+def test_stale_scratch_is_reported(mini_repo, fake_singularity, tmp_path):
+    bin_dir, record, scratch = fake_singularity
+    (scratch / "emu_build.OLD123").mkdir()
+    result, _, _ = _run_build(mini_repo, fake_singularity, tmp_path, "tools",
+                              "--out", str(tmp_path / "out"))
+    assert "emu_build.OLD123" in result.stdout + result.stderr
+
+
+def test_build_sources_records_the_commit_checked_out(tmp_path, fake_build):
+    root, result, calls = _run_compile(tmp_path, fake_build, env={"FAKE_REV": "abcdef1234"})
+    assert result.returncode == 0
+    info = (root / "emu" / "exe" / "nproc" / "48" / "BUILD_SOURCES").read_text()
+    assert "ECCO-v4-Configurations abcdef1" in info
+
+
+def test_reinstall_with_the_other_form_replaces_the_settings(install_env):
+    # An emu.sif install re-run with the MITgcm image must not leave image_
+    e = install_env
+    r = _install(e, [str(_ui(e)), str(e.sif), str(e.inputs), str(e.mpiexec.parent.parent),
+                     str(e.mpiexec), "bash"])
+    assert r.returncode == 0
+    (_ui(e) / "emu_env.singularity").unlink()
+    r = _install(e, [str(_ui(e)), str(e.mitgcm), str(e.tools), str(e.host), str(e.inputs),
+                     str(e.mpiexec.parent.parent), str(e.mpiexec), "bash"])
+    assert r.returncode == 0, r.stdout[-2000:]
+    for name in ("install_emu_access.singularity", "emu_env.singularity"):
+        lines = (_ui(e) / name).read_text().splitlines()
+        assert not any(l.startswith("image_") for l in lines), name
+
+
+@pytest.mark.parametrize("bad", ["with space", "a|b", "a&b"])
+def test_odd_characters_in_the_emu_directory_are_refused(install_env, bad):
+    e = install_env
+    odd = e.tmp / bad
+    odd.mkdir()
+    (odd / "emu").symlink_to(REPO / "emu")
+    r = _install(e, [str(_ui(e)), str(e.mitgcm), str(e.tools), str(odd)])
+    assert r.returncode != 0 and "characters" in r.stdout + r.stderr
+
+
+def test_missing_emu_directory_gets_emus_message(install_env):
+    e = install_env
+    r = _install(e, [str(_ui(e)), str(e.mitgcm), str(e.tools), str(e.tmp / "no" / "such")])
+    assert r.returncode != 0 and "not an EMU directory" in r.stdout + r.stderr
+
+
+def test_gitignore_guards_all_taf_output():
+    ignored = (REPO / ".gitignore").read_text().split()
+    for name in ("ad_taf_output.f", "ad_input_code.f", "nproc.tar"):
+        assert name in ignored, name
+
+
+def test_ordinary_messages_after_a_taf_block_are_kept(mini_repo, fake_singularity, tmp_path):
+    # A normal (non-TAF) compiler message after a TAF block stays in the log
+    bin_dir, record, scratch = fake_singularity
+    fake = bin_dir / "singularity"
+    fake.write_text(fake.read_text().replace(
+        'echo "INFO:    Build complete"',
+        'echo "exch1_uv_rs_cube.f:120:30:"; echo ""; echo "  120 |   y = 2"; '
+        'echo "      |   1"; echo "Warning: public warning"; echo "INFO:    Build complete"'))
+    out = tmp_path / "out"
+    result, _, _ = _run_build(mini_repo, fake_singularity, tmp_path, "tools", "--out", str(out))
+    assert result.returncode == 0, result.stderr
+    (log,) = out.glob("build_tools_*.log")
+    assert "exch1_uv_rs_cube.f:120:30:" in log.read_text() and "y = 2" in log.read_text()

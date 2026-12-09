@@ -82,19 +82,26 @@ if [[ ${image_kind} == mitgcm ]]; then
     echo
     echo "Enter the EMU directory (the directory containing emu/, e.g. from git archive) ... ?"
     read emu_dir
-    emu_dir=$(realpath "$emu_dir")
     if [ ! -d "${emu_dir}/emu/singularity" ]; then
         echo
         echo "${emu_dir} has no emu/singularity: not an EMU directory."
         exit 1
     fi
+    emu_dir=$(realpath "$emu_dir")
+    # The directory goes into --bind options and sed replacements
+    if [[ ${emu_dir} == *[[:space:]\|\&\#:]* ]]; then
+        echo
+        echo "${emu_dir}: the EMU directory's path must not contain spaces or the characters | & # :"
+        exit 1
+    fi
     echo "EMU directory: ${emu_dir}"
 
-    echo 'mitgcm_'${mitgcm_image}  >> ${useraccessdir}/install_emu_access.singularity
+    # One settings form per install: rewrite the file
+    echo 'mitgcm_'${mitgcm_image}   > ${useraccessdir}/install_emu_access.singularity
     echo 'tools_'${tools_image}    >> ${useraccessdir}/install_emu_access.singularity
     echo 'emudir_'${emu_dir}       >> ${useraccessdir}/install_emu_access.singularity
 else
-    echo 'image_'${singularity_image}  >> ${useraccessdir}/install_emu_access.singularity
+    echo 'image_'${singularity_image}   > ${useraccessdir}/install_emu_access.singularity
 
     echo 
     echo "EMU singularity image: ${singularity_image}"
