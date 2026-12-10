@@ -1,4 +1,4 @@
-Version 2.0 (11/18/2026)
+Version 2.0 (12/10/2026)
    a) Fixed bug that caused Forward Gradient (fgrd) Tool, in its
       Singularity implementation, to crash with error "model grid
       file ... does not exist." The tool's specification step
@@ -45,6 +45,14 @@ Version 2.0 (11/18/2026)
       image. The MITgcm build now uses a fixed ECCO-v4-Configurations
       commit (f1815e0) instead of the latest one. Results are identical
       to emu.sif's; installs with emu.sif work as before,
+
+   f) Added "emu run samp" (python/README.md), a Python front end
+      for the Sampling Tool with the split Singularity images. It
+      asks samp's own questions, records the answers in the run
+      directory (temp/emu_answers.txt) and can replay them
+      (--answers); the calculation runs directly or as a PBS job
+      (--scheduler pbs). Results are identical to emu.sh's. The 1.2a
+      bash tools are unchanged,
 
 Version 1.2a (12/16/2025)
    a) For clarity, re-ordered "monthly/daily" prompt in Sampling

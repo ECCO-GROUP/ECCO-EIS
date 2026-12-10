@@ -1,11 +1,13 @@
 # emu: Python tools for EMU
 
 `emu` is the Python package for the ECCO Modeling Utilities (EMU). So far
-it installs EMU for the users of a system and downloads EMU's input files:
+it installs EMU for the users of a system, downloads EMU's input files
+and runs the Sampling Tool:
 
     emu setup           install EMU once for every user of the system (or update it)
     emu inputs fetch    download input files, resuming and verifying md5s
     emu inputs status   show how far a download has got (changes nothing)
+    emu run samp        run the Sampling Tool (samp), recording the answers
 
 Every command asks for what it needs when run in a terminal (guided
 mode) and shows the equivalent command with options, which can be used
@@ -436,6 +438,98 @@ Leave the first three alone while a fetch is running. Deleting
 `.emu_fetch_state` is safe when no fetch is running: the next run then
 md5-checks every file already on disk again, which takes longer but
 downloads nothing that is already correct.
+
+## Running a tool: `emu run samp`
+
+`emu run samp` runs EMU's Sampling Tool in the current directory, as
+`emu.sh` option 1 does in 1.2a. It asks samp's own 1.2a questions (the
+same texts, and `samp.x`'s own prompts), runs EMU's programs with the
+Singularity tools image, and leaves the same run directory
+`emu_samp_<...>/` with `output/` and `temp/`. Its results are
+byte-identical to 1.2a's. The 1.2a scripts (`emu.sh`, `emu_samp.sh`)
+are unchanged and still work. The other tools follow in later versions.
+
+### Requirements
+
+An install made by `emu setup` with the Singularity runner and the split
+images (`singularity/sif_create_README`):
+
+    emu setup --runner singularity --mitgcm-image /path/emu_mitgcm.sif \
+              --tools-image /path/emu_tools.sif ...
+
+Each image's labels are checked when it is set and again when a run
+starts (`org.ecco.emu.image` must be `tools` for the tools image, and
+`org.ecco.emu.release` must name the release). The input files samp
+needs (`emu inputs fetch --tools samp`) must be in the input directory.
+Without an install (a checkout's `python/bin/emu`), `emu run` refuses to
+start.
+
+### Options
+
+    emu run samp [--answers FILE] [--input-dir DIR]
+                 [--scheduler direct|pbs] [--walltime HH:MM:SS] [--no-submit]
+                 [--pbs-directive LINE ...] [--save-settings]
+
+| Option | Meaning |
+|---|---|
+| `--answers FILE` | replay the answers in FILE (e.g. an earlier run's `emu_answers.txt`) instead of asking |
+| `--input-dir DIR` | the EMU input directory (default: the install's `<inputs root>/<release>`). A relative path is made absolute; otherwise it is used as given (links are not resolved), as 1.2a uses the path it is given |
+| `--scheduler direct` | run the calculation now, here (the default) |
+| `--scheduler pbs` | run the calculation as a PBS job (an install with `--batch pbs`). The job script is `<run dir>/temp/pbs_samp.sh`; it ends up in `output/` |
+| `--walltime HH:MM:SS` | pbs: the job's walltime (default: yours in `~/.emu/settings.json`, else the site's) |
+| `--no-submit` | pbs: only write the job script, and print the `qsub` command |
+| `--pbs-directive LINE` | pbs: a `#PBS` line of your own, e.g. `'-W group_list=g12345'` (repeatable). Added to the site's lines; asked for at a terminal when not given |
+| `--save-settings` | pbs: keep the `--pbs-directive` lines in `~/.emu/settings.json` |
+
+The pbs options without `--scheduler pbs` are refused rather than
+ignored.
+
+### Answers files
+
+Every run records the answers it was given in
+`<run dir>/temp/emu_answers.txt`. If the run fails before that, the
+answers so far are saved as `emu_answers.txt.partial` (in the run's
+`temp/` if it exists, else in the current directory). The file starts
+with a header, then one answer per line, in the order asked:
+
+    # emu answers v1 tool=samp emu=0.1.0 release=v4r4-llc90-flux
+    1
+    ...
+
+`emu run samp --answers FILE` replays it without asking, echoing each
+answer after its question. Limits:
+
+- a file for another tool or release, or without the header, is refused;
+  one from another emu version is used, with a warning;
+- answers are replayed literally: unlike bash's `read` in 1.2a,
+  backslashes are not processed (only leading and trailing blanks of
+  bash-style answers are trimmed);
+- an answer the tool rejects is asked again with the file's next line,
+  as at a terminal; a file that runs out stops the run (exit 1);
+- the `#PBS` lines asked for with `--scheduler pbs` are not samp's
+  questions and are not recorded; give them with `--pbs-directive`.
+
+`python/emu/tools/answers/samp_example1.txt` holds the answers of EMU's
+samp reference example 1 (`misc_test_indiv.sh 1`); replaying it
+reproduces that example's output.
+
+### Where it runs
+
+As `emu.sh`, `emu run` takes `emu.lock` in the current directory
+(contents "Sampling Tool") and refuses to start if another EMU run
+holds it, printing the same message as `emu.sh`; the lock is removed
+when the run ends, also after an error or Ctrl-C. It refuses to run in
+EMU's install directory (or anything under it), in the input directory,
+or in the images' directory. All checks are made before anything is
+asked or written.
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | the run finished (with `--scheduler pbs`: the job was submitted, or its script written) |
+| 1 | the tool stopped (e.g. a rejected input), the answers ran out, the calculation failed, or the run was interrupted |
+| 2 | no install or runner, a missing or wrong image, a refused directory, the lock held, a bad answers file header, a bad option, or `qsub` failed |
 
 ## For developers
 
