@@ -316,7 +316,7 @@ def test_guided_questions_in_order(source_repo, paths, ask, capsys):
     prefix, inputs_root = paths
     state = ask(str(prefix), str(inputs_root), "1",                 # prefix, inputs, PBS
                 "-l select=1:ncpus=40:model=cas_ait", "#PBS -q long", "",
-                "", "pfe", "")                                      # walltime, front end, go
+                "", "pfe", "", "", "")                      # walltime, front end, images, go
     assert _guided(source_repo) == 0
     prompts = state["prompts"]
     assert prompts[0].startswith("Install directory") and f"[{source_repo.parent / 'emu'}]" in prompts[0]
@@ -325,7 +325,9 @@ def test_guided_questions_in_order(source_repo, paths, ask, capsys):
     assert prompts[3].startswith("#PBS line")
     assert prompts[6].startswith("Default walltime") and "[24:00:00]" in prompts[6]
     assert prompts[7].startswith("Front-end host")
-    assert prompts[8].startswith("Install now?")
+    assert prompts[8].startswith("MITgcm image") and "Enter to skip" in prompts[8]
+    assert prompts[9].startswith("Tools image")
+    assert prompts[10].startswith("Install now?")
     out = capsys.readouterr().out
     assert (f"emu setup --source {source_repo} --prefix {prefix} --inputs-root {inputs_root}"
             in out)
@@ -337,9 +339,9 @@ def test_guided_questions_in_order(source_repo, paths, ask, capsys):
 
 def test_guided_no_batch_asks_no_pbs_questions(source_repo, paths, ask):
     prefix, inputs_root = paths
-    state = ask(str(prefix), str(inputs_root), "", "")  # Enter: none (detected), install
+    state = ask(str(prefix), str(inputs_root), "", "", "", "")  # none (detected), no images
     assert _guided(source_repo) == 0
-    assert len(state["prompts"]) == 4
+    assert len(state["prompts"]) == 6
     assert json.loads((prefix / "site.json").read_text())["batch"] == {"system": "none"}
 
 
@@ -347,13 +349,13 @@ def test_guided_options_given_are_not_asked(source_repo, paths, ask):
     prefix, inputs_root = paths
     state = ask("")  # only the confirmation
     assert _guided(source_repo, "--prefix", str(prefix), "--inputs-root", str(inputs_root),
-                   "--batch", "none") == 0
+                   "--batch", "none", "--mitgcm-image", "none", "--tools-image", "none") == 0
     assert [p[:11] for p in state["prompts"]] == ["Install now"]
 
 
 def test_guided_declined_installs_nothing(source_repo, paths, ask, capsys):
     prefix, inputs_root = paths
-    ask(str(prefix), str(inputs_root), "", "n")
+    ask(str(prefix), str(inputs_root), "", "", "", "n")
     assert _guided(source_repo) == 0
     assert "Not installed." in capsys.readouterr().out
     assert not prefix.exists() and not inputs_root.exists()
@@ -365,7 +367,7 @@ def test_guided_unwritable_prefix_is_asked_again(source_repo, paths, ask, tmp_pa
     ro = tmp_path / "ro"
     ro.mkdir(mode=0o555)
     try:
-        ask(str(ro / "emu"), str(prefix), str(inputs_root), "", "")
+        ask(str(ro / "emu"), str(prefix), str(inputs_root), "", "", "", "")
         assert _guided(source_repo) == 0
         assert "Can't write to" in capsys.readouterr().out
         assert (prefix / "bin" / "emu").exists()
@@ -378,7 +380,7 @@ def test_guided_non_empty_prefix_is_asked_again(source_repo, paths, ask, tmp_pat
     busy = tmp_path / "busy"
     busy.mkdir()
     (busy / "something").write_text("x")
-    ask(str(busy), str(prefix), str(inputs_root), "", "")
+    ask(str(busy), str(prefix), str(inputs_root), "", "", "", "")
     assert _guided(source_repo) == 0
     assert "is not empty and is not an EMU install" in capsys.readouterr().out
 
@@ -393,7 +395,7 @@ def test_guided_low_space_keep_or_another(source_repo, paths, ask, tmp_path, mon
         return checks.CheckResult(checks.OK, "Enough space (test)")
     monkeypatch.setattr(checks, "check_space", space)
     # Low space: 1) another directory; then the second one is fine
-    ask(str(prefix), str(small), "1", str(inputs_root), "", "")
+    ask(str(prefix), str(small), "1", str(inputs_root), "", "", "", "")
     assert _guided(source_repo) == 0
     assert json.loads((prefix / "site.json").read_text())["inputs_root"] == str(inputs_root)
     assert "Not enough space (test)" in capsys.readouterr().out
@@ -404,7 +406,7 @@ def test_guided_low_space_kept(source_repo, paths, ask, tmp_path, monkeypatch):
     small = tmp_path / "small"
     monkeypatch.setattr(checks, "check_space", lambda *a, **k: checks.CheckResult(
         checks.WARNING, "Little room (test)"))
-    ask(str(prefix), str(small), "2", "", "")
+    ask(str(prefix), str(small), "2", "", "", "", "")
     assert _guided(source_repo) == 0
     assert json.loads((prefix / "site.json").read_text())["inputs_root"] == str(small)
 
@@ -431,7 +433,7 @@ def test_guided_update_change_a_setting(source_repo, paths, ask, capsys):
     capsys.readouterr()
     # Change: inputs root kept (Enter), PBS kept (Enter), lines kept (Enter),
     # walltime 48:00:00, no front end, update
-    ask(str(prefix), "n", "", "", "", "48:00:00", "", "")
+    ask(str(prefix), "n", "", "", "", "48:00:00", "", "", "", "")
     assert _guided(source_repo) == 0
     site = json.loads((prefix / "site.json").read_text())
     assert site["batch"]["walltime"] == "48:00:00" and site["batch"]["directives"] == ["-q long"]
@@ -441,7 +443,7 @@ def test_guided_update_change_a_setting(source_repo, paths, ask, capsys):
 
 def test_guided_bad_walltime_is_asked_again(source_repo, paths, ask, capsys):
     prefix, inputs_root = paths
-    ask(str(prefix), str(inputs_root), "1", "", "24h", "12:00:00", "", "")
+    ask(str(prefix), str(inputs_root), "1", "", "24h", "12:00:00", "", "", "", "")
     assert _guided(source_repo) == 0
     assert "Please give hours:minutes:seconds" in capsys.readouterr().out
     assert json.loads((prefix / "site.json").read_text())["batch"]["walltime"] == "12:00:00"
@@ -490,3 +492,147 @@ def test_checkout_launcher_runs_setup(source_repo, tmp_path):
     result = subprocess.run([launcher, "--version"], capture_output=True, text=True,
                             env=dict(env, EMU_PYTHON="/nonexistent/python3"))
     assert result.returncode != 0
+
+
+# ---- the Singularity images ----
+
+FAKE_INSPECT = """#!/bin/sh
+# fake singularity: `inspect --labels IMG` prints IMG.labels
+[ "$1" = inspect ] || exit 9
+for a in "$@"; do img=$a; done
+cat "$img.labels" 2>/dev/null || { echo "no image $img" >&2; exit 1; }
+"""
+
+
+@pytest.fixture
+def images(tmp_path, monkeypatch):
+    """A fake singularity on PATH, and a maker of fake images with labels."""
+    bin_dir = tmp_path / "fakebin"
+    bin_dir.mkdir()
+    (bin_dir / "singularity").write_text(FAKE_INSPECT)
+    (bin_dir / "singularity").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+
+    def make(name, kind, release="v4r4-llc90-flux"):
+        # The image file and its labels, as `singularity inspect --labels` shows them
+        image = tmp_path / "sif" / name
+        image.parent.mkdir(exist_ok=True)
+        image.write_text("sif")
+        lines = [f"org.ecco.emu.image: {kind}"] if kind else []
+        lines += [f"org.ecco.emu.release: {release}"] if release else []
+        lines.append("org.ecco.emu.version: v0.0-test")
+        (tmp_path / "sif" / (name + ".labels")).write_text("\n".join(lines) + "\n")
+        return image
+    return make
+
+
+def _site(prefix):
+    return json.loads((prefix / "site.json").read_text())
+
+
+def test_images_written_to_site_json(source_repo, paths, images):
+    prefix, inputs_root = paths
+    mitgcm, tools = images("m.sif", "mitgcm"), images("t.sif", "tools")
+    assert _setup(source_repo, prefix, inputs_root, "--batch", "none", "--runner", "singularity",
+                  "--mitgcm-image", str(mitgcm), "--tools-image", str(tools)) == 0
+    site = _site(prefix)
+    assert site["runner"] == "singularity"
+    assert site["images"] == {"mitgcm": str(mitgcm), "tools": str(tools)}
+
+
+def test_image_implies_the_singularity_runner(source_repo, paths, images):
+    prefix, inputs_root = paths
+    tools = images("t.sif", "tools")
+    assert _setup(source_repo, prefix, inputs_root, "--batch", "none",
+                  "--tools-image", str(tools)) == 0
+    site = _site(prefix)
+    assert site["runner"] == "singularity" and site["images"] == {"tools": str(tools)}
+
+
+def test_no_images_leaves_site_json_as_before(source_repo, paths):
+    prefix, inputs_root = paths
+    assert _setup(source_repo, prefix, inputs_root, "--batch", "none") == 0
+    site = _site(prefix)
+    assert "runner" not in site and "images" not in site
+
+
+@pytest.mark.parametrize("kind, release, expected", [
+    ("tools", "v4r4-llc90-flux", "not an EMU mitgcm image"),     # the other image
+    (None, "v4r4-llc90-flux", "(missing)"),                     # no image label
+    ("mitgcm", "v5-other", "is for release v5-other"),          # wrong release
+    ("mitgcm", None, "is for release (missing)"),               # no release label
+])
+def test_wrong_image_is_refused(source_repo, paths, images, capsys, kind, release, expected):
+    prefix, inputs_root = paths
+    image = images("x.sif", kind, release)
+    assert _setup(source_repo, prefix, inputs_root, "--batch", "none",
+                  "--mitgcm-image", str(image)) == 2
+    assert expected in capsys.readouterr().err
+    assert not prefix.exists()
+
+
+def test_missing_image_is_refused(source_repo, paths, images, tmp_path, capsys):
+    prefix, inputs_root = paths
+    assert _setup(source_repo, prefix, inputs_root, "--batch", "none",
+                  "--tools-image", str(tmp_path / "nope.sif")) == 2
+    assert "doesn't exist" in capsys.readouterr().err
+
+
+def test_update_keeps_the_images_and_none_removes_one(source_repo, paths, images, capsys):
+    prefix, inputs_root = paths
+    mitgcm, tools = images("m.sif", "mitgcm"), images("t.sif", "tools")
+    assert _setup(source_repo, prefix, inputs_root, "--batch", "none",
+                  "--mitgcm-image", str(mitgcm), "--tools-image", str(tools)) == 0
+    # An update with no image options keeps both
+    assert cli.main(["setup", "--yes", "--source", str(source_repo),
+                     "--prefix", str(prefix)]) == 0
+    assert _site(prefix)["images"] == {"mitgcm": str(mitgcm), "tools": str(tools)}
+    capsys.readouterr()
+    # A new tools image is shown as a change; 'none' removes the MITgcm one
+    tools2 = images("t2.sif", "tools")
+    assert cli.main(["setup", "--yes", "--source", str(source_repo), "--prefix", str(prefix),
+                     "--tools-image", str(tools2), "--mitgcm-image", "none"]) == 0
+    assert _site(prefix)["images"] == {"tools": str(tools2)}
+    out = capsys.readouterr().out
+    assert f"images.tools: {tools} -> {tools2}" in out
+    assert f"images.mitgcm: {mitgcm} -> (none)" in out
+
+
+def test_guided_asks_for_the_images(source_repo, paths, ask, images, capsys):
+    prefix, inputs_root = paths
+    mitgcm, tools = images("m.sif", "mitgcm"), images("t.sif", "tools")
+    # A tools image given for the MITgcm one is refused and asked again
+    state = ask(str(prefix), str(inputs_root), "", str(tools), str(mitgcm), str(tools), "")
+    assert _guided(source_repo) == 0
+    prompts = state["prompts"]
+    assert prompts[3].startswith("MITgcm image") and prompts[4].startswith("MITgcm image")
+    assert prompts[5].startswith("Tools image")
+    out = capsys.readouterr().out
+    assert "not an EMU mitgcm image" in out
+    assert f"--mitgcm-image {mitgcm} --tools-image {tools} --yes" in out
+    assert _site(prefix)["images"] == {"mitgcm": str(mitgcm), "tools": str(tools)}
+    assert _site(prefix)["runner"] == "singularity"
+
+
+def test_guided_skipping_one_image(source_repo, paths, ask, images):
+    prefix, inputs_root = paths
+    tools = images("t.sif", "tools")
+    ask(str(prefix), str(inputs_root), "", "", str(tools), "")
+    assert _guided(source_repo) == 0
+    assert _site(prefix)["images"] == {"tools": str(tools)}
+
+
+def test_guided_update_keeps_the_images(source_repo, paths, ask, images, capsys):
+    prefix, inputs_root = paths
+    mitgcm, tools = images("m.sif", "mitgcm"), images("t.sif", "tools")
+    assert _setup(source_repo, prefix, inputs_root, "--batch", "none",
+                  "--mitgcm-image", str(mitgcm), "--tools-image", str(tools)) == 0
+    capsys.readouterr()
+    # Changing settings: inputs and batch kept; the images are offered with
+    # the saved paths as defaults (Enter keeps one), 'none' drops the other
+    state = ask(str(prefix), "n", "", "", "", "none", "")
+    assert _guided(source_repo) == 0
+    out = capsys.readouterr().out
+    assert f"mitgcm image:  {mitgcm}" in out
+    assert f"[{mitgcm}]" in state["prompts"][4]
+    assert _site(prefix)["images"] == {"mitgcm": str(mitgcm)}

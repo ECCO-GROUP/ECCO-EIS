@@ -206,6 +206,13 @@ def build_parser(guided=False):
     setup_p.add_argument("--front-end", metavar="HOST",
                          help="host batch jobs reach the internet through, e.g. pfe "
                               "('none' to remove)")
+    setup_p.add_argument("--runner", choices=["singularity"],
+                         help="how EMU's programs are run (default with images: singularity)")
+    setup_p.add_argument("--mitgcm-image", metavar="SIF",
+                         help="Singularity image with the MITgcm executables "
+                              "('none' to remove)")
+    setup_p.add_argument("--tools-image", metavar="SIF",
+                         help="Singularity image with EMU's tool programs ('none' to remove)")
     setup_p.add_argument("--allow-dirty", action="store_true",
                          help="install the last commit even if the checkout has uncommitted "
                               "changes")

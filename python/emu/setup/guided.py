@@ -4,7 +4,9 @@ Whatever wasn't given as an option is asked for, in order: install
 directory, inputs root, batch system and, for PBS, the #PBS lines every
 user's jobs get, the default walltime and the front end. Each location
 is checked as it is entered (write access; space for the inputs) and
-can be replaced. On an update the saved settings are shown and kept
+can be replaced. Then the Singularity images EMU's tools run in (MITgcm
+and tools), each checked by its labels; either can be skipped (a
+download-only install needs neither). On an update the saved settings are shown and kept
 unless the user wants to change them. Finally the equivalent full
 command is shown and the user confirms.
 
@@ -17,7 +19,7 @@ import os
 import shlex
 import shutil
 
-from emu.settings import SITE_FILE, WALLTIME, SettingsError
+from emu.settings import IMAGE_KINDS, SITE_FILE, WALLTIME, SettingsError
 from emu.setup import checks, install, record
 
 BALLASTRC = "/etc/ballastrc"
@@ -161,6 +163,26 @@ def ask_front_end(ask, out, default):
     return None if answer in ("", "none") else answer
 
 
+IMAGE_NAMES = {"mitgcm": "MITgcm image (emu-mitgcm-*.sif)",
+               "tools": "Tools image (emu-tools-*.sif)"}
+
+
+def ask_image(ask, out, kind, default, releases):
+    """One image's path, checked by its labels (asked again if wrong),
+    or None when skipped (Enter with no saved image, or 'none').
+    """
+    while True:
+        prompt = (f"{IMAGE_NAMES[kind]} ('none' to skip)?" if default
+                  else f"{IMAGE_NAMES[kind]} (Enter to skip)")
+        answer = _ask(ask, prompt, default)
+        if answer in ("", "none"):
+            return None
+        try:
+            return install.check_image(answer, kind, releases)
+        except install.SetupError as error:
+            out(f"  {error}. Give another path, or skip.")
+
+
 def show_site(out, site, path):
     """Print saved site settings."""
     batch = site.get("batch", {})
@@ -173,6 +195,9 @@ def show_site(out, site, path):
             out(f"  #PBS {line}")
         out(f"  walltime:      {batch.get('walltime') or '(none)'}")
         out(f"  front end:     {batch.get('front_end') or '(none)'}")
+    out(f"  runner:        {site.get('runner') or '(none)'}")
+    for kind in IMAGE_KINDS:
+        out(f"  {kind} image:".ljust(17) + (site.get("images", {}).get(kind) or "(none)"))
 
 
 def built_command(args):
@@ -190,6 +215,12 @@ def built_command(args):
         parts += ["--walltime", args.walltime]
     if args.front_end:
         parts += ["--front-end", args.front_end]
+    if args.runner:
+        parts += ["--runner", args.runner]
+    if args.mitgcm_image:
+        parts += ["--mitgcm-image", args.mitgcm_image]
+    if args.tools_image:
+        parts += ["--tools-image", args.tools_image]
     if args.allow_dirty:
         parts.append("--allow-dirty")
     return shlex.join(parts + ["--yes"])
@@ -261,6 +292,19 @@ def ask_setup(args, ask=None, out=print):
             out("")
             default = saved_batch.get("front_end") or detect_front_end()
             args.front_end = ask_front_end(ask, out, default) or "none"
+
+    # The Singularity images (skippable); a saved image skipped is removed
+    kinds = [k for k in IMAGE_KINDS if getattr(args, f"{k}_image") is None]
+    if kinds:
+        out("\nThe Singularity images EMU's tools run in (skip them for a download-only "
+            "install):")
+    for kind in kinds:
+        saved_image = saved.get("images", {}).get(kind)
+        chosen = ask_image(ask, out, kind, saved_image, list(releases))
+        if chosen is not None:
+            setattr(args, f"{kind}_image", chosen)
+        elif saved_image:
+            setattr(args, f"{kind}_image", "none")
 
     # The full command, then go ahead
     out(f"\nThis is the same as running:\n  {built_command(args)}\n")

@@ -32,7 +32,7 @@ import sys
 
 from emu.inputs.fetch import LOCK_FILE
 from emu.inputs.manifest import parse_inventory
-from emu.settings import SITE_FILE, SettingsError, parse_site
+from emu.settings import IMAGE_KINDS, SITE_FILE, SettingsError, parse_site
 from emu.setup import checks, record
 
 TREE = "ECCO-EIS"
@@ -120,6 +120,52 @@ def python_version(python):
         raise SetupError(f"{python} is Python {version}; EMU needs "
                          f"{'.'.join(map(str, MIN_PYTHON))} or later")
     return version
+
+
+# ---- the Singularity images ----
+
+def image_labels(path, singularity=None):
+    """{label: value} of a Singularity image, from `singularity inspect --labels`."""
+    # Find singularity on PATH (looked up when called, so tests can fake it)
+    singularity = singularity or shutil.which("singularity")
+    if not singularity:
+        raise SetupError(f"singularity is not on PATH, so the image {path} can't be checked")
+    # Run inspect; its lines are `key: value`
+    try:
+        result = subprocess.run([singularity, "inspect", "--labels", path],
+                                capture_output=True, text=True, timeout=300)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise SetupError(f"Can't run {singularity} inspect on {path}: {error}") from None
+    if result.returncode != 0:
+        raise SetupError(f"singularity inspect --labels {path} failed: "
+                         f"{result.stderr.strip()}")
+    labels = {}
+    for line in result.stdout.splitlines():
+        key, sep, value = line.partition(":")
+        if sep:
+            labels[key.strip()] = value.strip()
+    return labels
+
+
+def check_image(path, kind, releases):
+    """Check that path is an EMU image of the given kind (mitgcm or
+    tools) for one of the releases; return its absolute path.
+    """
+    # The file itself
+    path = os.path.abspath(os.path.expanduser(path))
+    if not os.path.isfile(path):
+        raise SetupError(f"the {kind} image {path} doesn't exist (or isn't a file)")
+    # Its labels: the image kind and the release it was built for
+    labels = image_labels(path)
+    found = labels.get("org.ecco.emu.image")
+    if found != kind:
+        raise SetupError(f"{path} is not an EMU {kind} image (label org.ecco.emu.image is "
+                         f"{found or '(missing)'}, not {kind})")
+    release = labels.get("org.ecco.emu.release")
+    if release not in releases:
+        raise SetupError(f"{path} is for release {release or '(missing)'}, not one this EMU "
+                         f"has ({', '.join(releases)}) (label org.ecco.emu.release)")
+    return path
 
 
 # ---- what gets written ----
@@ -214,9 +260,10 @@ def running_fetches(inputs_root):
 
 # ---- site settings ----
 
-def site_from_options(args, existing):
+def site_from_options(args, existing, releases=()):
     """The site settings dict: the existing install's (for an update)
     with the given options applied, or the options alone (fresh).
+    Images given are checked against the releases (their labels).
     Returns (settings, [(key, old, new), ...] changes).
     """
     site = json.loads(json.dumps(existing)) if existing else {}
@@ -242,6 +289,22 @@ def site_from_options(args, existing):
         else:
             batch["front_end"] = args.front_end
 
+    # Runner and images ('none' removes an image); an image implies singularity
+    if args.runner is not None:
+        site["runner"] = args.runner
+    for kind in IMAGE_KINDS:
+        given = getattr(args, f"{kind}_image")
+        if given is None:
+            continue
+        images = site.setdefault("images", {})
+        if given == "none":
+            images.pop(kind, None)
+        else:
+            images[kind] = check_image(given, kind, releases)
+            site.setdefault("runner", "singularity")
+    if site.get("images") == {}:
+        del site["images"]
+
     # What changed, for showing on an update
     changes = []
     for key in ("inputs_root", "python"):
@@ -250,6 +313,12 @@ def site_from_options(args, existing):
     for key in ("system", "directives", "walltime", "front_end"):
         if before["batch"].get(key) != batch.get(key):
             changes.append((f"batch.{key}", before["batch"].get(key), batch.get(key)))
+    if before.get("runner") != site.get("runner"):
+        changes.append(("runner", before.get("runner"), site.get("runner")))
+    for kind in IMAGE_KINDS:
+        old, new = before.get("images", {}).get(kind), site.get("images", {}).get(kind)
+        if old != new:
+            changes.append((f"images.{kind}", old, new))
     return site, changes
 
 
@@ -320,7 +389,7 @@ def _setup(args, out):
     releases = source_releases(source)
 
     # Site settings: checked in full before anything is written
-    site, changes = site_from_options(args, existing)
+    site, changes = site_from_options(args, existing, list(releases))
     parse_site(site, site_path)
     py_version = python_version(site["python"])
     inputs_root = site["inputs_root"]

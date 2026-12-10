@@ -334,7 +334,7 @@ def test_guided_setup_checks_space_for_the_install(source_repo, tmp_path, monkey
     monkeypatch.setattr(checks, "check_space", space)
     monkeypatch.setattr(guided, "detect_batch", lambda: "none")
     monkeypatch.setattr(cli, "_interactive", lambda: True)
-    queue = [str(small), str(good), str(tmp_path / "inputs"), "", ""]
+    queue = [str(small), str(good), str(tmp_path / "inputs"), "", "", "", ""]  # batch, images, go
     monkeypatch.setattr("builtins.input", lambda prompt="": queue.pop(0))
     assert cli.main(["setup", "--source", str(source_repo), "--python", PYTHON]) == 0
     assert "Not enough space (test) Choose another directory." in capsys.readouterr().out
