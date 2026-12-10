@@ -15,7 +15,15 @@ The steps share a Context with: answers, runner, image (the tools
 image), input_dir, public_dir and cwd (the run parent, where emu.sh
 runs). They set isamp, source_dir, run_dir and temp_dir on it.
 
-Later: the job steps (do_samp.x, output/).
+- the job steps (calculation_steps), run in <run dir>/temp by a
+  scheduler: Step 3 (do_samp.x in the tools image, the source directory
+  bound at /inside_alt), then on the host the `sed` of /inside_alt in
+  samp.info to the source directory, ../output and the moves into it,
+  and the "Results are in" message.
+
+steps() gives them all, in 1.2a's order. EXAMPLE1_ANSWERS is the answers
+file of 1.2a's reference example 1 (emu/tests/reference/answers/
+1_samp.answers without emu.sh's two answers).
 
 PUBLICDIR in 1.2a's texts is replaced by the directory given as
 `public_dir` (where README_samp is). The input directory is used as the
@@ -24,10 +32,11 @@ samp.info later, match 1.2a's for the same path.
 """
 
 import os
+import shlex
 import shutil
 
 from emu.run import files
-from emu.run.steps import Here
+from emu.run.steps import Container, Here, JobStep, Shell
 
 from . import ToolAbort
 
@@ -78,6 +87,24 @@ NO_DIR_OUT = "ERROR: samp.dir_out not found. Aborting."
 # them: plain moves, then the masks through misc_move_files.sh
 TEMP_FILES = ("samp.info", "data.ecco", "samp.dir_out", "tool_setup_dir", "input_setup_dir")
 MASK_PATTERNS = ("*mask_C", "*mask_S", "*mask_W")
+
+# Step 3's texts, and do_samp.x's commands in the image (as my_commands.sh)
+STEP3 = ["**** Step 3: Calculation", "     Running do_samp.x"]
+DO_SAMP_LINES = ["ln -s ${emu_exe:-${emu_dir}/emu/exe}/do_samp.x .", "./do_samp.x /inside_alt"]
+DO_SAMP_COMMANDS = "\n".join(DO_SAMP_LINES)
+# 1.2a's my_commands.sh for Step 3, line by line
+MY_COMMANDS = ["#!/bin/bash", "cd /inside_out"] + DO_SAMP_LINES
+
+# The files do_samp.x and samp.x leave that go into ../output (moved with
+# `mv` in this order, then the masks through the moves helper)
+OUTPUT_FILES = ("data.ecco", "samp.info", "samp.out_*", "samp.step_*", "samp.txt")
+
+# The end message's frame
+RESULTS_FRAME = "********************************************"
+
+# The answers file of reference example 1 (package data)
+EXAMPLE1_ANSWERS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "answers",
+                                "samp_example1.txt")
 
 # The default source directories under the inputs, for state (1) and control (2)
 DEFAULT_SOURCES = {"1": "emu_ref/diags",
@@ -252,6 +279,65 @@ def _start(ctx):
 def _specify(ctx):
     """The here-step asking Step 2's questions; sets isamp and source_dir."""
     ctx.isamp, ctx.source_dir = specify(ctx.answers, ctx.input_dir, cwd=ctx.cwd)
+
+
+def sed_replacement(text):
+    """text escaped for the replacement of a sed `s|...|...|` command."""
+    # The backslash first, then the delimiter and the whole-match sign
+    for char in ("\\", "|", "&"):
+        text = text.replace(char, "\\" + char)
+    return text
+
+
+def echo_line(text):
+    """A bash line showing text as is."""
+    return "echo " + shlex.quote(text)
+
+
+def calculation_parts(ctx):
+    """Step 3 and the output, as the parts of the job (run in
+    <run dir>/temp): the messages, do_samp.x in the tools image with the
+    source dir at /inside_alt, then on the host the sed of samp.info
+    (/inside_alt -> the source dir string), mkdir ../output, the moves
+    and the "Results are in" message (the last line of samp.dir_out).
+    """
+    # Step 3's messages, and my_commands.sh written as 1.2a writes it (a
+    # record in temp/, as 1.2a leaves it; the runner runs the same commands)
+    parts = [Shell("\n".join([echo_line(line) for line in [" "] + STEP3]
+                             + ["rm -f my_commands.sh",
+                                "printf '%s\\n' " + " ".join(
+                                    shlex.quote(line) for line in MY_COMMANDS)
+                                + " > my_commands.sh",
+                                "chmod +x my_commands.sh"])),
+             # do_samp.x in the tools image, the source dir at /inside_alt
+             Container(ctx.image, DO_SAMP_COMMANDS, alt=ctx.source_dir)]
+    # The source dir in samp.info, then output/ and the plain moves
+    expression = "s| /inside_alt| " + sed_replacement(ctx.source_dir) + "|g"
+    lines = ["sed -i " + shlex.quote(expression) + " samp.info", "mkdir ../output"]
+    lines += ["mv %s ../output" % name for name in OUTPUT_FILES]
+    parts.append(Shell("\n".join(lines)))
+    # The masks, as misc_move_files.sh moves them
+    for pattern in MASK_PATTERNS:
+        parts.append(Shell(files.bash_snippet("./", "../output", pattern)))
+    # Where the results are, as emu_samp.sh says it
+    parts.append(Shell("\n".join([
+        echo_line(" "),
+        "dum=$(tail -n 1 samp.dir_out)",
+        echo_line(RESULTS_FRAME),
+        'echo "    Results are in" $dum',
+        echo_line(RESULTS_FRAME),
+        echo_line(" ")])))
+    return parts
+
+
+def calculation_steps():
+    """samp's job steps: Step 3 and the output (calculation_parts)."""
+    return [JobStep("calculation", calculation_parts)]
+
+
+def steps():
+    """All of samp's steps, in 1.2a's order: the here-steps, then the job."""
+    return here_steps() + calculation_steps()
 
 
 def here_steps():

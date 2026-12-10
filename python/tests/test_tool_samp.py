@@ -327,3 +327,158 @@ def test_missing_samp_dir_out_aborts(world):
             step.func(ctx)
     assert caught.value.status == 1
     assert screen.getvalue().splitlines()[-1] == "ERROR: samp.dir_out not found. Aborting."
+
+
+# --- the job: do_samp.x, the sed, output/ and the moves (fakes) ---
+
+ANSWERS_FILE = REPO / "emu" / "tests" / "reference" / "answers" / "1_samp.answers"
+
+# Phase 0's layout of example 1 (runs/ref_1.2a/emu_samp_m_2_45_585_1)
+PHASE0_OUTPUT = ["data.ecco", "objf_1_mask_C", "samp.info", "samp.out_4", "samp.step_4",
+                 "samp.txt"]
+PHASE0_TEMP = ["do_samp.x", "input_setup_dir", "my_commands.sh", "samp.dir_out",
+               "samp.dum_data", "tool_setup_dir"]
+
+
+def run_all(w, ctx, scheduler=None):
+    """samp's here-steps, then its job steps run in <run dir>/temp by
+    scheduler (direct by default).
+    """
+    from emu.run.schedulers import DirectScheduler
+    from emu.run.steps import job_steps, run_here
+    all_steps = samp.steps()
+    run_here(all_steps, ctx)
+    scheduler = scheduler or DirectScheduler(w.runner)
+    return scheduler.run(job_steps(all_steps, ctx), ctx.temp_dir)
+
+
+def test_example1_answers_file_is_reference_example1():
+    # The header, then 1_samp.answers without emu.sh's two answers
+    lines = Path(samp.EXAMPLE1_ANSWERS).read_text().splitlines()
+    assert lines[0] == "# emu answers v1 tool=samp emu=0.1.0 release=v4r4-llc90-flux"
+    assert lines[1:] == ANSWERS_FILE.read_text().splitlines()[2:]
+    assert lines[1:] == ["1", ""] + fakes.SAMP_EXAMPLE1
+
+
+def test_example1_answers_file_is_package_data():
+    # pyproject.toml ships the tools' answers files
+    text = (REPO / "python" / "pyproject.toml").read_text()
+    assert '"tools/answers/*.txt"' in text
+
+
+def test_job_parts_as_emu_samp_sh(world):
+    # The exact commands of Step 3 and the output, in 1.2a's order
+    w = world
+    ctx, _ = context(w, [])
+    ctx.source_dir = "/data/a dir/emu_ref/diags"
+    parts = samp.calculation_parts(ctx)
+    container = parts[1]
+    assert (container.image, container.alt) == (w.image, ctx.source_dir)
+    assert container.commands == ("ln -s ${emu_exe:-${emu_dir}/emu/exe}/do_samp.x .\n"
+                                  "./do_samp.x /inside_alt")
+    moves = parts[2].text.splitlines()
+    assert moves == ["sed -i 's| /inside_alt| /data/a dir/emu_ref/diags|g' samp.info",
+                     "mkdir ../output", "mv data.ecco ../output", "mv samp.info ../output",
+                     "mv samp.out_* ../output", "mv samp.step_* ../output",
+                     "mv samp.txt ../output"]
+    from emu.run import files
+    assert [p.text for p in parts[3:6]] == [files.bash_snippet("./", "../output", m)
+                                           for m in ("*mask_C", "*mask_S", "*mask_W")]
+    assert 'echo "    Results are in" $dum' in parts[6].text
+
+
+def test_sed_replacement_escapes():
+    assert samp.sed_replacement(r"/a|b&c\d") == r"/a\|b\&c\\d"
+
+
+def test_example1_file_drives_whole_run(world, capfd):
+    # The example-1 answers file, no terminal: the run as Phase 0's
+    w = world
+    answers = Answers.from_file(samp.EXAMPLE1_ANSWERS, "samp", "0.1.0", "v4r4-llc90-flux",
+                                out=io.StringIO())
+    ctx = Context(answers=answers, runner=w.runner, image=w.image, input_dir=w.input_dir,
+                  public_dir=PUBLIC, cwd=str(w.run))
+    run_all(w, ctx)
+    run_dir = w.run / RUN_DIR
+    output, temp = run_dir / "output", run_dir / "temp"
+    assert sorted(p.name for p in run_dir.iterdir()) == ["output", "temp"]
+    assert sorted(p.name for p in output.iterdir()) == PHASE0_OUTPUT
+    assert sorted(p.name for p in temp.iterdir()) == PHASE0_TEMP
+    # samp.info holds the input path string as given
+    info = (output / "samp.info").read_text()
+    assert "State sampled from   %s/emu_ref/diags\n" % w.input_dir in info
+    assert "/inside_alt" not in info
+    # do_samp.x linked from the image's programs; read the source at /inside_alt
+    assert os.path.islink(str(temp / "do_samp.x"))
+    assert os.readlink(str(temp / "do_samp.x")).endswith("/do_samp.x")
+    assert (temp / "samp.dum_data").read_text().splitlines()[0].startswith(
+        "/inside_alt/state_2d_set1_mon.")
+    assert (temp / "my_commands.sh").read_text() == (
+        "#!/bin/bash\ncd /inside_out\nln -s ${emu_exe:-${emu_dir}/emu/exe}/do_samp.x .\n"
+        "./do_samp.x /inside_alt\n")
+    # The mask is a regular file in output/, no longer in temp/
+    assert not os.path.islink(str(output / "objf_1_mask_C"))
+    # Both execs after samp.x: do_samp.x with the source bound read-only
+    execs = w.log.read_text().splitlines()
+    assert len(execs) == 3
+    assert "%s:/inside_alt:ro" % ctx.source_dir in execs[2]
+    # Every answer used, and recorded as the file holds them
+    assert answers.lines == ["1", ""] + fakes.SAMP_EXAMPLE1
+    shown = capfd.readouterr().out
+    assert "**** Step 3: Calculation\n     Running do_samp.x\n" in shown
+    assert ("********************************************\n"
+            "    Results are in %s/output\n" % RUN_DIR) in shown
+
+
+def test_symlinked_mask_ends_in_output(world, monkeypatch):
+    # A linked mask: its target copied into output/ too, the link relinked
+    w = world
+    monkeypatch.setenv("FAKE_SAMP_MASK_LINK", "my_mask")
+    ctx, _ = context(w, EXAMPLE1)
+    run_all(w, ctx)
+    output = w.run / RUN_DIR / "output"
+    assert os.readlink(str(output / "objf_1_mask_C")) == "./my_mask"
+    assert (output / "my_mask").read_bytes() == (w.run / "my_mask").read_bytes()
+
+
+def test_pbs_job_gives_same_output(world, tmp_path):
+    # The job as a PBS script (not submitted), run with bash: same output/
+    import subprocess
+    from emu.run.schedulers import PbsScheduler
+    w = world
+    ctx, _ = context(w, EXAMPLE1)
+    sched = PbsScheduler(w.runner, "samp", submit=False, out=lambda m: None)
+    run_all(w, ctx, scheduler=sched)
+    script = Path(ctx.temp_dir) / "pbs_samp.sh"
+    assert subprocess.run(["bash", "-n", str(script)]).returncode == 0
+    assert subprocess.run(["bash", str(script)], stdin=subprocess.DEVNULL).returncode == 0
+    output = w.run / RUN_DIR / "output"
+    assert sorted(p.name for p in output.iterdir()) == sorted(PHASE0_OUTPUT + ["pbs_samp.sh"])
+    assert "State sampled from   %s/emu_ref/diags\n" % w.input_dir in (
+        output / "samp.info").read_text()
+
+
+def test_do_samp_failure_stops_before_output(world):
+    # do_samp.x fails (no state files): no output/ made
+    from emu.run.schedulers import JobFailed
+    w = world
+    for name in os.listdir(os.path.join(w.input_dir, "emu_ref", "diags")):
+        os.remove(os.path.join(w.input_dir, "emu_ref", "diags", name))
+    ctx, _ = context(w, EXAMPLE1)
+    with pytest.raises(JobFailed):
+        run_all(w, ctx)
+    assert not (w.run / RUN_DIR / "output").exists()
+
+
+def test_step3_texts_equal_emu_samp_sh():
+    # Step 3's and the end message's echo texts, as emu_samp.sh has them
+    text = SCRIPT.read_text()
+    tail = text[text.index("# Step 3: Calculation"):]
+    shown = [" ".join(shlex.split(line.strip())[1:]) for line in tail.splitlines()
+             if line.strip().startswith("echo ") and ">" not in line]
+    assert shown == [" "] + samp.STEP3 + [" ", samp.RESULTS_FRAME, "    Results are in $dum",
+                                          samp.RESULTS_FRAME, " "]
+    # my_commands.sh's lines and the sed, as the script writes them
+    assert "echo './do_samp.x /inside_alt'" in tail
+    assert "echo 'ln -s ${emu_exe:-${emu_dir}/emu/exe}/do_samp.x .'" in tail
+    assert 'sed -i "s| /inside_alt| ${source_dir}|g" samp.info' in tail
