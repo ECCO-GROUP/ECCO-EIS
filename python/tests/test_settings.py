@@ -96,6 +96,8 @@ def test_emu_home_without_site_json(tmp_path):
     ({"inputs_root": "/d", "batch": {"system": "pbs", "directives": "-q long"}}, "batch.directives"),
     ({"inputs_root": "/d", "batch": {"system": "pbs", "directives": [1]}}, "batch.directives"),
     ({"inputs_root": "/d", "batch": {"system": "pbs", "walltime": "24h"}}, "batch.walltime"),
+    ({"inputs_root": "/d", "batch": {"system": "pbs", "walltime": "24:00:00\n"}},
+     "batch.walltime"),
     ({"inputs_root": "/d", "batch": {"system": "pbs", "front_end": 1}}, "batch.front_end"),
     ({"inputs_root": "/d", "runner": "docker"}, "runner"),
     ({"inputs_root": "/d", "runner": 1}, "runner"),

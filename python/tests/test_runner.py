@@ -73,6 +73,22 @@ def test_missing_image_refused(world):
         w.runner.run(missing, "ls", str(w.run))
 
 
+@pytest.mark.parametrize("char", [":", ","])
+@pytest.mark.parametrize("which", ["emu_dir", "input_dir", "cwd", "alt"])
+def test_bind_separators_in_paths_refused(world, tmp_path, char, which):
+    # ':' and ',' separate --bind specs: such paths are refused, named
+    w = world
+    odd = tmp_path / ("a%sb" % char)
+    odd.mkdir()
+    runner = SingularityRunner(str(odd) if which == "emu_dir" else str(w.emu_dir),
+                               str(odd) if which == "input_dir" else str(w.inputs))
+    cwd = str(odd) if which == "cwd" else str(w.run)
+    alt = str(odd) if which == "alt" else None
+    with pytest.raises(RunnerError, match="can't bind") as caught:
+        runner.command_line(str(w.image), "ls", cwd, alt=alt)
+    assert str(odd) in str(caught.value)
+
+
 def test_runs_in_cwd_and_returns_status(world):
     w = world
     status = w.runner.run(str(w.image), "pwd > where.txt\nexit 3", str(w.run))
@@ -163,3 +179,26 @@ def test_from_install(tmp_path, world):
 def test_from_install_needs_emu_home(world):
     with pytest.raises(RunnerError, match="EMU_HOME"):
         SingularityRunner.from_install(str(world.inputs), {})
+
+
+def test_stop_set_and_unsent_line_handed_back(world):
+    # Once the program ends: stop is set, and a line taken but not sent
+    # goes to on_unsent (not recorded as sent)
+    import threading
+    w = world
+    stop = threading.Event()
+    sent, unsent = [], []
+
+    def lines():
+        yield "one"
+        # Wait until the program has gone before offering the next line
+        deadline = time.time() + 10
+        while not (w.run / "gone").exists() and time.time() < deadline:
+            time.sleep(0.01)
+        time.sleep(0.3)
+        yield "two"
+    status = w.runner.run(str(w.image), "read -r x; touch gone; exit 0", str(w.run),
+                          stdin=lines(), on_sent=sent.append, stop=stop,
+                          on_unsent=unsent.append)
+    assert status == 0 and stop.is_set()
+    assert sent == ["one"] and unsent == ["two"]

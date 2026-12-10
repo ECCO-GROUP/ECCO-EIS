@@ -59,6 +59,9 @@ def test_time_limit_leaves_room_before_the_walltime(walltime, limit):
 def test_bad_walltime():
     with pytest.raises(ValueError):
         batch.time_limit_for("24h")
+    # A trailing newline is refused too
+    with pytest.raises(ValueError):
+        batch.walltime_seconds("24:00:00\n")
 
 
 def test_fetch_command_gets_the_time_limit(tmp_path):

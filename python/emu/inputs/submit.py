@@ -66,6 +66,28 @@ def ask_personal_lines(ask, out, site, personal):
     return extra, save
 
 
+def keep_personal_lines(extra, save, personal, out=print):
+    """Check the user's extra #PBS lines (one line each) and, when save,
+    add them to ~/.emu/settings.json; return the personal settings (as
+    saved, if they were).
+    """
+    # Each must be a single line, or it would break the script
+    for line in extra:
+        if "\n" in line or "\r" in line:
+            raise SubmitError(f"a #PBS line must be one line: {line!r}")
+    # Saved after the user's earlier lines, each once
+    if save and extra:
+        saved = personal.get("pbs", {}).get("directives", [])
+        merged = saved + [line for line in extra if line not in saved]
+        try:
+            save_personal({"pbs": dict(personal.get("pbs", {}), directives=merged)})
+        except OSError as error:
+            raise SubmitError(f"Can't save ~/.emu/settings.json: {error.strerror}") from None
+        personal = load_personal()
+        out("Saved in ~/.emu/settings.json.")
+    return personal
+
+
 def ask_walltime(ask, out, default):
     """The job's walltime, HH:MM:SS."""
     while True:
@@ -130,18 +152,7 @@ def prepare_job(args, fetch_args, root, site, guided, ask=None, out=print, cred_
         extra, save = ask_personal_lines(ask, out, site, personal)
     else:
         extra, save = list(args.pbs_directive or []), args.save_settings
-    for line in extra:
-        if "\n" in line or "\r" in line:
-            raise SubmitError(f"a #PBS line must be one line: {line!r}")
-    if save and extra:
-        saved = personal.get("pbs", {}).get("directives", [])
-        merged = saved + [line for line in extra if line not in saved]
-        try:
-            save_personal({"pbs": dict(personal.get("pbs", {}), directives=merged)})
-        except OSError as error:
-            raise SubmitError(f"Can't save ~/.emu/settings.json: {error.strerror}") from None
-        personal = load_personal()
-        out("Saved in ~/.emu/settings.json.")
+    personal = keep_personal_lines(extra, save, personal, out)
     lines = pbs_directives(site, personal)
     lines += [line for line in extra if line not in lines]
 

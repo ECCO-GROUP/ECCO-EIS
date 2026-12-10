@@ -59,6 +59,9 @@ BANNER = [
 ABORT_NO_INPUT = "ABORT: EMU Input for Sampling Tool not found;"
 ABORT_RUN_SETUP = "Run PUBLICDIR/emu_input_setup.sh"
 ABORT_TO_DOWNLOAD = "to download emu_ref."
+# Not 1.2a's: how an `emu setup` install downloads the inputs (shown after
+# 1.2a's lines, whose emu_input_setup.sh is not set up by `emu setup`)
+FETCH_HINT = "(or, with this emu: emu inputs fetch --tools samp --dir {input_dir})"
 STEP2 = "**** Step 2: Specification"
 ASK_ISAMP = "Sample State (1) or Control (2) .... (1/2)?"
 INVALID_ISAMP = "Invalid input. Enter 1 or 2."
@@ -135,7 +138,8 @@ def start(answers, input_dir, public_dir):
     emu_ref = input_dir + "/emu_ref"
     if not os.path.isdir(emu_ref):
         for line in [" ", ABORT_NO_INPUT, echo_words(emu_ref),
-                     public(ABORT_RUN_SETUP, public_dir), ABORT_TO_DOWNLOAD]:
+                     public(ABORT_RUN_SETUP, public_dir), ABORT_TO_DOWNLOAD,
+                     FETCH_HINT.format(input_dir=shlex.quote(input_dir))]:
             answers.say(line)
         raise ToolAbort(f"EMU Input for Sampling Tool not found: {emu_ref}")
 

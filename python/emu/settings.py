@@ -37,7 +37,8 @@ PERSONAL_FILE = "settings.json"
 BATCH_SYSTEMS = ("pbs", "none")
 RUNNERS = ("singularity",)
 IMAGE_KINDS = ("mitgcm", "tools")
-WALLTIME = re.compile(r"^\d+:\d\d:\d\d$")
+# HH:MM:SS; \Z, not $, so a trailing newline is not accepted
+WALLTIME = re.compile(r"^\d+:\d\d:\d\d\Z")
 
 
 class SettingsError(Exception):

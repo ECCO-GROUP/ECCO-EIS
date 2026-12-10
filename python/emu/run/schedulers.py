@@ -107,11 +107,13 @@ class PbsScheduler:
 
     def __init__(self, runner, tool, site=None, personal=None, walltime=None,
                  submit=True, default_walltime=DEFAULT_WALLTIME, out=print,
-                 run=subprocess.run, which=shutil.which):
+                 run=subprocess.run, which=shutil.which, directives=()):
         self.runner = runner
         self.tool = tool
         self.site = site
         self.personal = personal or {}
+        # The user's lines for this job only (--pbs-directive), after the saved ones
+        self.directives = list(directives)
         # The walltime is checked now, before anything runs
         self.walltime = choose_walltime(walltime, site, self.personal, default_walltime)
         self.submit = submit
@@ -130,10 +132,26 @@ class PbsScheduler:
                  f"#PBS -l walltime={self.walltime}",
                  "#PBS -j oe",
                  f"#PBS -o {run_dir}/"]
-        # The site's lines, then the user's own
-        lines += ["#PBS " + line for line in pbs_directives(self.site, self.personal)]
+        # The site's lines, then the user's own (saved, then this job's), each once
+        own = pbs_directives(self.site, self.personal)
+        own += [line for line in self.directives if line not in own]
+        lines += ["#PBS " + line for line in own]
         # Files the job writes readable by all, as 1.2a's scripts
         return lines + ["", "umask 022"]
+
+    def check(self, cwd):
+        """What can be checked before the run starts: PBS can't write the
+        job output to a run dir (under cwd) with spaces, and submitting
+        needs qsub on this host. SchedulerError if either fails.
+        """
+        # The run dir is made in cwd, so a space in cwd is one in the run dir
+        if any(c.isspace() for c in cwd):
+            raise SchedulerError(f"PBS can't write job output to a run directory in {cwd!r} "
+                                 "(it has spaces); run in another directory")
+        # qsub, unless only the script is written
+        if self.submit and self._which("qsub") is None:
+            raise SchedulerError("qsub was not found on this host; run where it is, or "
+                                 "write the job script only with --no-submit")
 
     def script_text(self, steps, job_dir):
         """The job script: the header, the steps, then a last step moving

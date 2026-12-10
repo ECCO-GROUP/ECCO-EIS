@@ -21,7 +21,8 @@ BALLASTRC = "/etc/ballastrc"
 SSH_BALANCE = "/usr/local/bin/ssh-balance"
 JOB_NAME = "emu_fetch"
 
-_WALLTIME = re.compile(r"^(\d+):(\d\d):(\d\d)$")
+# HH:MM:SS; \Z, not $, so a trailing newline is not accepted
+_WALLTIME = re.compile(r"^(\d+):(\d\d):(\d\d)\Z")
 
 
 def walltime_seconds(walltime):

@@ -156,8 +156,26 @@ def test_input_dir_used_as_given(install):
     assert "%s:/emu_input_dir:ro" % link in i.log.read_text()
 
 
+def test_relative_input_dir_made_absolute(install):
+    # A relative --input-dir works in the job steps too (they run in
+    # <run dir>/temp): it is made absolute, links not resolved
+    i = install
+    link = i.tmp / "linked_inputs"
+    os.symlink(i.input_dir, str(link))
+    relative = os.path.relpath(str(link), str(i.run))
+    assert relative.startswith("..")
+    assert cli.main(["run", "samp", "--answers", samp.EXAMPLE1_ANSWERS,
+                     "--input-dir", relative]) == 0
+    output = i.run / RUN_DIR / "output"
+    assert sorted(p.name for p in output.iterdir()) == PHASE0_OUTPUT
+    info = (output / "samp.info").read_text()
+    assert "State sampled from   %s/emu_ref/diags\n" % link in info
+    log = i.log.read_text()
+    assert "%s:/emu_input_dir:ro" % link in log and relative + ":" not in log
+
+
 def test_input_dir_without_emu_ref(install, capsys):
-    # samp's own abort (1.2a's message), status 1; answers kept as .partial
+    # samp's own abort (1.2a's message), status 1; no answers yet, so no .partial
     i = install
     empty = i.tmp / "empty_inputs"
     empty.mkdir()
@@ -166,7 +184,8 @@ def test_input_dir_without_emu_ref(install, capsys):
     out = capsys.readouterr().out
     assert "ABORT: EMU Input for Sampling Tool not found;" in out
     assert "Run %s/emu_input_setup.sh" % i.emu_dir in out
-    assert (i.run / "emu_answers.txt.partial").read_text() == HEADER + "\n"
+    assert "emu inputs fetch --tools samp --dir %s" % empty in out
+    assert not (i.run / "emu_answers.txt.partial").exists()
     assert not (i.run / "emu.lock").exists()
 
 
@@ -400,3 +419,171 @@ def test_refuses_images_dir(install, monkeypatch, capsys):
     assert example1(i) == 2
     err = capsys.readouterr().err
     assert "the images' directory" in err and str(i.image.parent) in err
+
+
+# --- review fixes: #PBS lines, early PBS checks, errors, .partial ---
+
+def test_pbs_directive_option_used_and_saved(install, qsub, private_home, capsys):
+    # --pbs-directive adds the user's lines; --save-settings keeps them
+    i = install
+    write_site(i, batch={"system": "pbs", "directives": ["-q devel"]})
+    assert cli.main(["run", "samp", "--answers", samp.EXAMPLE1_ANSWERS, "--scheduler", "pbs",
+                     "--no-submit", "--pbs-directive", "-W group_list=g26113",
+                     "--pbs-directive", "-q devel", "--save-settings"]) == 0
+    text = (i.run / RUN_DIR / "temp" / "pbs_samp.sh").read_text()
+    assert "#PBS -q devel\n#PBS -W group_list=g26113\n" in text
+    assert text.count("-q devel") == 1
+    saved = json.loads((private_home / ".emu" / "settings.json").read_text())
+    assert saved == {"pbs": {"directives": ["-W group_list=g26113", "-q devel"]}}
+
+
+def test_pbs_directive_not_saved_without_save_settings(install, qsub, private_home):
+    i = install
+    write_site(i, batch={"system": "pbs"})
+    assert cli.main(["run", "samp", "--answers", samp.EXAMPLE1_ANSWERS, "--scheduler", "pbs",
+                     "--no-submit", "--pbs-directive", "-W group_list=g1"]) == 0
+    assert "#PBS -W group_list=g1\n" in (i.run / RUN_DIR / "temp" / "pbs_samp.sh").read_text()
+    assert not (private_home / ".emu").exists()
+
+
+def test_pbs_lines_asked_at_a_terminal(install, qsub, private_home, monkeypatch, capsys):
+    # Guided (a terminal, no --answers, no --pbs-directive): asked as
+    # `emu inputs fetch` asks for its batch job, before samp's questions
+    i = install
+    write_site(i, batch={"system": "pbs"})
+    monkeypatch.setattr(cli, "_interactive", lambda: True)
+    asked = []
+    replies = iter(["-W group_list=g7", "", "y"])
+    monkeypatch.setattr("builtins.input", lambda prompt: asked.append(prompt) or next(replies))
+    lines = ["1", ""] + fakes.SAMP_EXAMPLE1
+    read, write = os.pipe()
+    os.write(write, ("\n".join(lines) + "\n").encode())
+    os.close(write)
+    monkeypatch.setattr("sys.stdin", os.fdopen(read))
+    assert cli.main(["run", "samp", "--scheduler", "pbs", "--no-submit"]) == 0
+    assert asked[0] == "#PBS line > " and len(asked) == 3
+    assert "#PBS -W group_list=g7\n" in (i.run / RUN_DIR / "temp" / "pbs_samp.sh").read_text()
+    assert json.loads((private_home / ".emu" / "settings.json").read_text()) == {
+        "pbs": {"directives": ["-W group_list=g7"]}}
+    # The #PBS answers are not samp's: not in the answers record
+    saved = (i.run / RUN_DIR / "temp" / "emu_answers.txt").read_text().splitlines()
+    assert saved == [HEADER] + lines
+
+
+@pytest.mark.parametrize("option", [["--pbs-directive", "-q x"], ["--save-settings"]])
+def test_pbs_line_options_need_pbs(install, option, capsys):
+    assert cli.main(["run", "samp", "--answers", samp.EXAMPLE1_ANSWERS] + option) == 2
+    assert "--scheduler pbs" in capsys.readouterr().err
+    assert os.listdir(str(install.run)) == []
+
+
+def test_pbs_no_qsub_refused_before_running(install, monkeypatch, capsys):
+    # No qsub on PATH: refused before any question or file
+    i = install
+    write_site(i, batch={"system": "pbs"})
+    tools = i.tmp / "only_tools"
+    tools.mkdir()
+    for name in ("bash", "cat", "basename"):
+        os.symlink(shutil.which(name), str(tools / name))
+    monkeypatch.setenv("PATH", "%s%s%s" % (i.tmp / "bin", os.pathsep, tools))
+    assert cli.main(["run", "samp", "--answers", samp.EXAMPLE1_ANSWERS,
+                     "--scheduler", "pbs"]) == 2
+    assert "qsub was not found" in capsys.readouterr().err
+    assert os.listdir(str(i.run)) == []
+
+
+def test_pbs_space_in_cwd_refused_before_running(install, qsub, monkeypatch, capsys):
+    i = install
+    write_site(i, batch={"system": "pbs"})
+    spaced = i.tmp / "a b"
+    spaced.mkdir()
+    monkeypatch.chdir(str(spaced))
+    assert cli.main(["run", "samp", "--answers", samp.EXAMPLE1_ANSWERS, "--scheduler", "pbs",
+                     "--no-submit"]) == 2
+    assert "spaces" in capsys.readouterr().err
+    assert os.listdir(str(spaced)) == []
+
+
+def test_ctrl_c_before_the_lock(install, monkeypatch, capsys):
+    # Ctrl-C while the image is checked: a message, no traceback, nothing written
+    i = install
+
+    def interrupted(*args):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(cli, "check_image", interrupted)
+    assert example1(i) == 2
+    assert "stopped; nothing was run" in capsys.readouterr().err
+    assert os.listdir(str(i.run)) == []
+
+
+def test_os_error_during_run_is_one_line(install, monkeypatch, capsys):
+    # A file that can't be written (or moved, or run): exit 1, one line,
+    # lock removed, answers kept
+    i = install
+
+    def unwritable(ctx):
+        raise PermissionError(13, "Permission denied", os.path.join(ctx.cwd, "samp.info"))
+    monkeypatch.setattr(samp, "move_to_temp", unwritable)
+    assert example1(i) == 1
+    err = capsys.readouterr().err
+    assert "samp.info: Permission denied" in err and "Traceback" not in err
+    assert not (i.run / "emu.lock").exists()
+    assert (i.run / "emu_answers.txt.partial").exists()
+
+
+def test_no_singularity_on_path_is_one_line(install, monkeypatch, capsys):
+    # singularity gone after the image check: Popen's error, one line
+    i = install
+    monkeypatch.setattr(cli, "check_image", lambda path, kind, releases: path)
+    monkeypatch.setattr(cli.SingularityRunner, "from_install",
+                        classmethod(lambda cls, input_dir: cls(str(i.emu_dir), input_dir,
+                                                               singularity=str(i.tmp / "none"))))
+    assert example1(i) == 1
+    err = capsys.readouterr().err
+    assert "No such file or directory" in err and "Traceback" not in err
+    assert not (i.run / "emu.lock").exists()
+
+
+def test_no_partial_without_answers(install, capsys):
+    # A run that stops before any answer writes no .partial (an earlier
+    # one is kept)
+    i = install
+    empty = i.tmp / "empty_inputs"
+    empty.mkdir()
+    (i.run / "emu_answers.txt.partial").write_text(HEADER + "\n1\n")
+    assert cli.main(["run", "samp", "--answers", samp.EXAMPLE1_ANSWERS,
+                     "--input-dir", str(empty)]) == 1
+    assert (i.run / "emu_answers.txt.partial").read_text() == HEADER + "\n1\n"
+    assert "answers given are in" not in capsys.readouterr().err
+
+
+def test_ctrl_c_while_samp_x_reads_the_terminal(install, monkeypatch, capsys):
+    # samp.x fed from the terminal; Ctrl-C during it: samp.x is stopped,
+    # the lines sent so far are in the .partial, the lock is gone
+    import signal
+    import threading
+    import time
+    i = install
+    read, write = os.pipe()
+    typed = os.fdopen(write, "w")
+    monkeypatch.setattr("sys.stdin", os.fdopen(read))
+    for line in ["1", "", "m", "2"]:
+        typed.write(line + "\n")
+    typed.flush()
+    partial = i.run / "emu_answers.txt.partial"
+
+    def ctrl_c():
+        # Once samp.x has taken the two lines (it waits for the third), Ctrl-C
+        deadline = time.time() + 30
+        while time.time() < deadline and not (i.run / "samp.x").exists():
+            time.sleep(0.05)
+        time.sleep(1.0)
+        os.kill(os.getpid(), signal.SIGINT)
+    thread = threading.Thread(target=ctrl_c, daemon=True)
+    thread.start()
+    assert cli.main(["run", "samp"]) == 1
+    thread.join(timeout=30)
+    typed.close()
+    assert "interrupted" in capsys.readouterr().err
+    assert partial.read_text().splitlines() == [HEADER, "1", "", "m", "2"]
+    assert not (i.run / "emu.lock").exists()

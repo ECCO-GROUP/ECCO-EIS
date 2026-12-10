@@ -109,7 +109,9 @@ def test_start_without_emu_ref_aborts(tmp_path):
     # 1.2a's abort message, the path as given
     assert screen.getvalue().splitlines()[len(samp.BANNER):] == [
         " ", "ABORT: EMU Input for Sampling Tool not found;", missing + "/emu_ref",
-        "Run /pub/emu/emu_input_setup.sh", "to download emu_ref."]
+        "Run /pub/emu/emu_input_setup.sh", "to download emu_ref.",
+        # Then how this emu downloads them (not in 1.2a)
+        "(or, with this emu: emu inputs fetch --tools samp --dir %s)" % missing]
 
 
 # --- specify: state/control and the source directory ---
@@ -285,7 +287,7 @@ def test_samp_x_command_line(world, monkeypatch):
     w = world
     calls = []
     monkeypatch.setattr(w.runner, "run", lambda image, commands, cwd, alt=None, stdin=None,
-                        on_sent=None: calls.append((image, commands, cwd, alt)) or 0)
+                        on_sent=None, **more: calls.append((image, commands, cwd, alt)) or 0)
     ctx, _ = context(w, ["m"])
     ctx.isamp, ctx.source_dir = "2", "/data/forcing"
     (w.run / "samp.dir_out").write_text("emu_samp_x\n/inside_out/emu_samp_x/temp\n")

@@ -30,7 +30,8 @@ from emu.inputs.fetch import (EXIT_FAILURES, EXIT_OK, FAILURES_FILE, POSTPROCESS
                               POSTPROCESS_LOG, STATE_FILE, parse_duration, VERIFY_FAILURES_FILE, postprocess,
                               fetch, verify)
 from emu.inputs import session
-from emu.inputs.submit import SubmitError, prepare_job, submit
+from emu.inputs.submit import (SubmitError, ask_personal_lines, keep_personal_lines,
+                               prepare_job, submit)
 from emu.inputs.progress import PROGRESS_LOG
 from emu.inputs.manifest import UnknownToolError, parse_inventory, select_entries, to_url
 from emu.inputs.state import FetchState, LockHeldError
@@ -250,8 +251,8 @@ def build_parser(guided=False):
                        help="replay the answers in FILE (e.g. a run's emu_answers.txt) "
                             "instead of asking")
     run_p.add_argument("--input-dir", metavar="DIR",
-                       help="EMU input directory, used as given (default: the install's "
-                            "<inputs root>/<release>)")
+                       help="EMU input directory, used as given but made absolute "
+                            "(default: the install's <inputs root>/<release>)")
     run_p.add_argument("--scheduler", choices=["direct", "pbs"], default="direct",
                        help="run the calculation now, here (direct, the default), or as a "
                             "PBS job")
@@ -259,6 +260,11 @@ def build_parser(guided=False):
                        help="pbs: the job's walltime (default: yours, else the site's)")
     run_p.add_argument("--no-submit", action="store_true",
                        help="pbs: only write the job script (in the run's temp/)")
+    run_p.add_argument("--pbs-directive", action="append", metavar="LINE",
+                       help="pbs: a #PBS line of your own, e.g. '-W group_list=g12345' "
+                            "(repeatable; asked for at a terminal when not given)")
+    run_p.add_argument("--save-settings", action="store_true",
+                       help="pbs: keep the --pbs-directive lines in ~/.emu/settings.json")
 
     parser._inputs_parser = inputs
     return parser
@@ -976,8 +982,8 @@ class RunRefused(Exception):
 def run_settings(args):
     """The install's settings for `emu run`: (site, runner, tools image,
     input dir). RunRefused when there is no install, or it has no
-    runner or tools image. The input dir is --input-dir as given, else
-    <inputs_root>/<release>.
+    runner or tools image. The input dir is --input-dir (made absolute,
+    links not resolved), else <inputs_root>/<release>.
     """
     # An install (EMU_HOME) with its site settings
     try:
@@ -995,8 +1001,11 @@ def run_settings(args):
     if site.tools_image is None:
         raise RunRefused(f"this install has no tools image ({site.path} has no images.tools); "
                          "set it with `emu setup --tools-image SIF`")
-    # The input directory string, as given (not resolved)
-    input_dir = args.input_dir or default_input_dir(RUN_RELEASE, site)
+    # The input directory string, as given (links not resolved, so an
+    # absolute path gives samp.info as 1.2a's), but made absolute: job
+    # steps run in <run dir>/temp, where a relative path would bind the
+    # wrong directory
+    input_dir = os.path.abspath(args.input_dir or default_input_dir(RUN_RELEASE, site))
     try:
         runner = SingularityRunner.from_install(input_dir)
     except RunnerError as error:
@@ -1029,24 +1038,43 @@ def refused_directory(cwd, prefix, input_dir, images):
     return None
 
 
-def make_scheduler(args, site, runner, tool):
-    """The scheduler for --scheduler (walltime checked now); RunRefused
-    when the options don't fit it or the site has no PBS.
+def make_scheduler(args, site, runner, tool, cwd):
+    """The scheduler for --scheduler (PBS: walltime, qsub and cwd checked,
+    then the user's #PBS lines taken or asked for); RunRefused when the
+    options don't fit it, the site has no PBS or a check fails.
     """
     # The PBS-only options need --scheduler pbs
     if args.scheduler != "pbs":
-        for given, option in ((args.walltime, "--walltime"), (args.no_submit, "--no-submit")):
+        for given, option in ((args.walltime, "--walltime"), (args.no_submit, "--no-submit"),
+                              (args.pbs_directive, "--pbs-directive"),
+                              (args.save_settings, "--save-settings")):
             if given:
                 raise RunRefused(f"{option} is for batch jobs; use it with --scheduler pbs")
         return DirectScheduler(runner)
-    # A PBS job: the site must have PBS; personal #PBS lines and walltime
+    # A PBS job: the site must have PBS
     if site.batch_system != "pbs":
         raise RunRefused("--scheduler pbs needs an EMU install whose site settings have a "
                          "batch system (`emu setup --batch pbs`)")
     try:
-        return PbsScheduler(runner, tool, site=site, personal=load_personal(),
-                            walltime=args.walltime, submit=not args.no_submit)
-    except (SchedulerError, SettingsError) as error:
+        # The walltime, then what can be checked now (qsub, spaces in cwd),
+        # before anything is asked
+        personal = load_personal()
+        scheduler = PbsScheduler(runner, tool, site=site, personal=personal,
+                                 walltime=args.walltime, submit=not args.no_submit)
+        scheduler.check(cwd)
+        # The user's own #PBS lines: --pbs-directive, else asked at a
+        # terminal in a guided run (no --answers; as `emu inputs fetch`
+        # asks only when its command leaves something out); saved in
+        # ~/.emu/settings.json when the user says so
+        if args.pbs_directive is None and not args.answers and _interactive():
+            extra, save = ask_personal_lines(lambda prompt: input(prompt), print, site,
+                                             personal)
+        else:
+            extra, save = list(args.pbs_directive or []), args.save_settings
+        scheduler.personal = keep_personal_lines(extra, save, personal)
+        scheduler.directives = extra
+        return scheduler
+    except (SchedulerError, SettingsError, SubmitError) as error:
         raise RunRefused(str(error))
 
 
@@ -1100,11 +1128,17 @@ def run_tool(args):
             answers = Answers.from_file(args.answers, args.tool, __version__, RUN_RELEASE)
         else:
             answers = Answers(args.tool, __version__, RUN_RELEASE)
-        scheduler = make_scheduler(args, site, runner, args.tool)
         # The tools image: its labels say it is one, for this release
         image = check_image(image, "tools", [RUN_RELEASE])
+        # The scheduler, checked before anything runs (PBS: the user's
+        # #PBS lines asked for now)
+        scheduler = make_scheduler(args, site, runner, args.tool, cwd)
     except (RunRefused, AnswersError, SetupError) as error:
         print(f"{prog}: {error}", file=sys.stderr)
+        return EXIT_USAGE
+    except (KeyboardInterrupt, EOFError):
+        # Ctrl-C (e.g. in the image check) or no answer: nothing was written
+        print(f"\n{prog}: stopped; nothing was run.", file=sys.stderr)
         return EXIT_USAGE
 
     # PUBLICDIR in the tool's texts: the install's EMU directory (README_<tool>)
@@ -1139,10 +1173,17 @@ def run_tool(args):
     except KeyboardInterrupt:
         print(f"\n{prog}: interrupted", file=sys.stderr)
         return EXIT_TOOL_FAILED
+    except OSError as error:
+        # A file the run needs can't be written, moved or run (e.g. no
+        # singularity on PATH): one line, not a traceback
+        name = f"{error.filename}: " if error.filename else ""
+        print(f"{prog}: {name}{error.strerror or error}", file=sys.stderr)
+        return EXIT_TOOL_FAILED
     finally:
-        # The answers given so far, if not saved yet: the run's temp/ if it
-        # exists, else ./emu_answers.txt.partial
-        if saved is None:
+        # The answers given so far, if not saved yet and there are any: the
+        # run's temp/ if it exists, else ./emu_answers.txt.partial (none
+        # given: nothing written, so an earlier .partial is kept)
+        if saved is None and answers.lines:
             temp = ctx.temp_dir if ctx.temp_dir and os.path.isdir(ctx.temp_dir) else None
             try:
                 where = answers.save(temp, cwd=cwd)

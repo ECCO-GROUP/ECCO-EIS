@@ -265,6 +265,9 @@ def test_choose_walltime_order():
         choose_walltime("1h", site, {})
     with pytest.raises(SchedulerError, match="settings.json"):
         choose_walltime(None, site, {"pbs": {"walltime": "x"}})
+    # A trailing newline is not HH:MM:SS (it would split the #PBS line)
+    with pytest.raises(SchedulerError, match="--walltime"):
+        choose_walltime("00:30:00\n", site, {})
 
 
 def test_pbs_script_contents(world, qsub):
@@ -418,3 +421,28 @@ def test_pbs_run_dir_with_spaces_refused(world):
 def test_pbs_bad_walltime_refused_before_anything(world):
     with pytest.raises(SchedulerError, match="HH:MM:SS"):
         PbsScheduler(world.runner, "samp", walltime="10")
+
+
+def test_pbs_extra_directives_after_saved_ones(world, qsub):
+    # This job's own lines (--pbs-directive) come after the saved ones, once
+    w = world
+    resolved, temp = prepared(w, w.tmp / "x")
+    sched = PbsScheduler(w.runner, "samp", site=pbs_site(),
+                         personal={"pbs": {"directives": ["-q devel"]}}, submit=False,
+                         out=lambda m: None, directives=["-W group_list=g1", "-q devel"])
+    sched.run(resolved, str(temp))
+    text = (temp / "pbs_samp.sh").read_text()
+    assert "#PBS -q devel\n#PBS -W group_list=g1\n" in text and text.count("-q devel") == 1
+
+
+def test_pbs_check_before_running(world, tmp_path):
+    # qsub missing (when submitting) and spaces in cwd are found up front
+    w = world
+    none = PbsScheduler(w.runner, "samp", which=lambda name: None)
+    with pytest.raises(SchedulerError, match="qsub was not found"):
+        none.check(str(tmp_path))
+    PbsScheduler(w.runner, "samp", submit=False, which=lambda name: None).check(str(tmp_path))
+    found = PbsScheduler(w.runner, "samp", which=lambda name: "/usr/bin/qsub")
+    found.check(str(tmp_path))
+    with pytest.raises(SchedulerError, match="spaces"):
+        found.check(str(tmp_path / "a b"))

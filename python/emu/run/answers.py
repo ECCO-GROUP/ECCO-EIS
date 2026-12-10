@@ -19,11 +19,19 @@ warning.
 Replay: the Python prompts take lines in order; the rest go to the
 program's stdin, which is then closed. Answers to bash-style prompts are
 whitespace-trimmed (as bash's `read` does); lines for a program are
-passed as they are.
+passed as they are. Unlike 1.2a's `read` (without -r), a backslash is
+kept as typed: `my\\ dir` stays `my\\ dir`, not `my dir` (EMU's answers
+are numbers, letters and paths, which need no escapes).
+
+At a terminal one thread reads it for the prompts and the programs
+alike, so a line typed after a program has ended goes to the next
+prompt rather than to a reader left behind.
 """
 
 import os
+import queue
 import sys
+import threading
 
 FORMAT = "v1"
 RECORD = "emu_answers.txt"
@@ -91,6 +99,12 @@ class Answers:
         self._pending = None if lines is None else list(lines)
         self.source = source
         self.lines = []
+        # The terminal's single reader (started when first needed): its
+        # lines in a queue (None: end of input), lines handed back by a
+        # program that ended first, and whether end of input was seen
+        self._typed = None
+        self._held = []
+        self._eof = False
 
     @classmethod
     def from_file(cls, path, tool, emu, release, out=None, warn=_warn):
@@ -114,6 +128,55 @@ class Answers:
         """
         self._say(text)
 
+    def _start_reader(self):
+        """Start the one thread that reads the terminal (once), so a line
+        typed while no one is asking isn't lost by a reader left behind:
+        it waits in the queue for the next prompt or program.
+        """
+        if self._typed is not None:
+            return
+        terminal = self.terminal if self.terminal is not None else sys.stdin
+        self._typed = queue.Queue()
+
+        def read_all():
+            # Each line as typed, without its newline; None at end of input
+            try:
+                while True:
+                    line = terminal.readline()
+                    if not line:
+                        break
+                    self._typed.put(line.rstrip("\n"))
+            except (OSError, ValueError):
+                pass
+            self._typed.put(None)
+        threading.Thread(target=read_all, daemon=True).start()
+
+    def _typed_line(self, stop=None):
+        """The next typed line (one handed back first); None at end of
+        input, or once stop (a threading.Event) is set with no line waiting.
+        """
+        # A line a program didn't take comes first
+        if self._held:
+            return self._held.pop(0)
+        if self._eof:
+            return None
+        self._start_reader()
+        # Wait for the reader; with stop, look at it now and then
+        while True:
+            try:
+                line = self._typed.get(timeout=None if stop is None else 0.05)
+            except queue.Empty:
+                if stop.is_set():
+                    return None
+                continue
+            if line is None:
+                self._eof = True
+            return line
+
+    def _hand_back(self, line):
+        """A typed line a program didn't take: the next reader gets it."""
+        self._held.insert(0, line)
+
     def _next_line(self, question):
         """The next raw answer line (without its newline) for `question`."""
         # Replaying: the next line of the file, shown as if typed
@@ -125,11 +188,10 @@ class Answers:
             self._say(line)
             return line
         # At the terminal: one line (the terminal echoes it)
-        terminal = self.terminal if self.terminal is not None else sys.stdin
-        line = terminal.readline()
-        if not line:
+        line = self._typed_line()
+        if line is None:
             raise AnswersError(f"end of input at the prompt \"{question}\"")
-        return line.rstrip("\n")
+        return line
 
     def ask(self, question, check=None):
         """Ask a bash-style question: show it, take a line (trimmed, as
@@ -147,9 +209,10 @@ class Answers:
                 return answer
             self._say(problem)
 
-    def _program_lines(self):
+    def _program_lines(self, stop):
         """The lines for a program's stdin: the rest of the file, or the
-        terminal's lines until end of input.
+        terminal's lines until end of input or until stop is set (the
+        program has ended).
         """
         # Replaying: everything left, then end of file
         if self._pending is not None:
@@ -158,20 +221,24 @@ class Answers:
                 yield line
             return
         # At the terminal: each line as it is typed
-        terminal = self.terminal if self.terminal is not None else sys.stdin
         while True:
-            line = terminal.readline()
-            if not line:
+            line = self._typed_line(stop)
+            if line is None:
                 return
-            yield line.rstrip("\n")
+            yield line
 
     def feed(self, runner, image, commands, cwd, alt=None):
         """Run `commands` in `image` with the runner, its stdin fed from
-        these answers; each line is recorded once it has been sent.
-        Returns the exit status.
+        these answers; each line is recorded once it has been sent. A
+        typed line the program didn't take (it had ended) is kept for the
+        next prompt, not lost. Returns the exit status.
         """
-        return runner.run(image, commands, cwd, alt=alt, stdin=self._program_lines(),
-                          on_sent=self.lines.append)
+        stop = threading.Event()
+        # At the terminal, unsent lines go back; replayed ones are dropped
+        # (they were all meant for the program)
+        unsent = self._hand_back if self._pending is None else None
+        return runner.run(image, commands, cwd, alt=alt, stdin=self._program_lines(stop),
+                          on_sent=self.lines.append, stop=stop, on_unsent=unsent)
 
     def text(self):
         """The record as an answers file's text."""

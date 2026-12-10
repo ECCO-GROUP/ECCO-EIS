@@ -254,3 +254,52 @@ def test_save_partial_when_no_run_dir(tmp_path):
     assert path == str(tmp_path / PARTIAL)
     assert PARTIAL == "emu_answers.txt.partial"
     assert (tmp_path / PARTIAL).read_text(encoding="utf-8") == HEADER + "\n1\n"
+
+
+def test_line_typed_after_program_goes_to_next_prompt(world):
+    # One reader for the terminal: a line typed once the program has
+    # ended isn't swallowed by a reader left behind; the next prompt gets it
+    w = world
+    read_fd, write_fd = os.pipe()
+    terminal = os.fdopen(read_fd, "r")
+    typed = os.fdopen(write_fd, "w")
+    answers = Answers("samp", "v2.0", "v4r4-llc90-flux", terminal=terminal,
+                      out=io.StringIO())
+    typed.write("one\n")
+    typed.flush()
+    status = answers.feed(w.runner, w.image, "read -r x; exit 0", str(w.run))
+    assert status == 0
+    # Typed after the program has gone: given to the bash-style prompt
+    typed.write("after\n")
+    typed.flush()
+    assert answers.ask("next?") == "after"
+    assert answers.lines == ["one", "after"]
+    typed.close()
+    terminal.close()
+
+
+
+def test_line_read_but_not_taken_is_handed_back():
+    # A line the runner took from the terminal but couldn't send (the
+    # program had ended) is given to the next prompt, not lost
+    answers, _ = terminal_answers("one\ntwo\nthree\n")
+
+    class Runner:
+        def run(self, image, commands, cwd, alt=None, stdin=None, on_sent=None, stop=None,
+                on_unsent=None):
+            # Sends one line, then finds the program gone with the next
+            lines = iter(stdin)
+            on_sent(next(lines))
+            on_unsent(next(lines))
+            stop.set()
+            return 0
+    assert answers.feed(Runner(), "img", "x", ".") == 0
+    assert answers.ask("a?") == "two"
+    assert answers.ask("b?") == "three"
+    assert answers.lines == ["one", "two", "three"]
+
+
+def test_backslash_kept_unlike_bash_read():
+    # Documented difference from 1.2a's `read` (no -r): only trimmed
+    answers, _ = terminal_answers("  my\\ dir  \n")
+    assert answers.ask("dir?") == "my\\ dir"

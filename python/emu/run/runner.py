@@ -21,10 +21,21 @@ import threading
 
 SINGULARITY = "singularity"
 TREE = "ECCO-EIS"
+# Characters a --bind spec can't hold in a path (its separators)
+BIND_UNSAFE = (":", ",")
 
 
 class RunnerError(Exception):
     """A program can't be run (missing image, no install); says why."""
+
+
+def check_bindable(what, path):
+    """RunnerError (naming what the path is) when path holds a character
+    that can't be in a --bind spec.
+    """
+    if any(c in str(path) for c in BIND_UNSAFE):
+        raise RunnerError(f"the {what} {path} has a ':' or ',' in its path, which "
+                          "singularity can't bind; use a path without them")
 
 
 class SingularityRunner:
@@ -55,6 +66,14 @@ class SingularityRunner:
         if not os.path.isfile(image):
             raise RunnerError(f"the image {image} doesn't exist (see images in the site "
                               "settings, `emu setup`)")
+        # A bind spec is src:dest[:opts], several joined by commas, with
+        # no escaping: a path holding ':' or ',' would be misread
+        named = [("EMU directory", self.emu_dir), ("input directory", self.input_dir),
+                 ("run directory", cwd)]
+        if alt is not None:
+            named.append(("source directory", alt))
+        for what, path in named:
+            check_bindable(what, path)
         # The binds, as 1.2a's scripts make them
         binds = [f"{self.emu_dir}:/ecco/emu:ro",
                  f"{self.input_dir}:/emu_input_dir:ro",
@@ -71,11 +90,17 @@ class SingularityRunner:
         """command_line as one shell-quoted line, for job scripts."""
         return " ".join(shlex.quote(a) for a in self.command_line(image, commands, cwd, alt))
 
-    def run(self, image, commands, cwd, alt=None, stdin=None, on_sent=None):
+    def run(self, image, commands, cwd, alt=None, stdin=None, on_sent=None, stop=None,
+            on_unsent=None):
         """Run `commands` in `image` from cwd and return the exit status.
         stdin None: the program reads this process's stdin. Otherwise an
         iterable of lines fed to its stdin (see the module doc); on_sent,
         if given, is called with each line once it has been written.
+        stop, if given, is a threading.Event set once the program has
+        ended (so lines waiting for the terminal can give up), and
+        on_unsent is called with a line taken from stdin but not sent
+        because the program had ended (so it can be given to the next
+        reader instead).
         """
         args = self.command_line(image, commands, cwd, alt)
         # Inherited stdout/stderr; stdin a pipe only when lines are given
@@ -86,7 +111,7 @@ class SingularityRunner:
             # Feed the lines from a thread, so the program's exit is seen
             # while the pump waits for the next line
             if stdin is not None:
-                pump = threading.Thread(target=_pump, args=(proc, stdin, on_sent),
+                pump = threading.Thread(target=_pump, args=(proc, stdin, on_sent, on_unsent),
                                         daemon=True)
                 pump.start()
             status = proc.wait()
@@ -95,22 +120,28 @@ class SingularityRunner:
             if proc.poll() is None:
                 proc.terminate()
                 proc.wait()
-        # Let the pump see the exit; it may be blocked waiting for a line
-        # (a terminal read), so don't wait for it long
-        if pump is not None:
-            pump.join(timeout=1)
+            # The program has ended: tell the lines' source, then let the
+            # pump finish. With a stop event the pump ends promptly; without
+            # one it may be blocked waiting for a line, so don't wait long
+            if stop is not None:
+                stop.set()
+            if pump is not None:
+                pump.join(timeout=10 if stop is not None else 1)
         return status
 
 
-def _pump(proc, lines, on_sent):
+def _pump(proc, lines, on_sent, on_unsent=None):
     """Write lines to proc's stdin one at a time, flushing each; close
     it when they run out; stop once proc has exited.
     """
     pipe = proc.stdin
     try:
         for line in lines:
-            # The program has exited: this line and any after aren't sent
+            # The program has exited: this line and any after aren't
+            # sent; this one is handed back (on_unsent)
             if proc.poll() is not None:
+                if on_unsent is not None:
+                    on_unsent(line)
                 break
             # Write and flush one line, so the program gets it now
             text = line if line.endswith("\n") else line + "\n"
@@ -118,6 +149,9 @@ def _pump(proc, lines, on_sent):
                 pipe.write(text.encode())
                 pipe.flush()
             except (BrokenPipeError, OSError, ValueError):
+                # The program has gone: this line wasn't given to it
+                if on_unsent is not None:
+                    on_unsent(line)
                 break
             # Tell the caller (the answers record) it was sent
             if on_sent is not None:
