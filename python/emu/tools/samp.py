@@ -4,10 +4,18 @@ texts:
 
 - start: the banner, and Step 0's check that <inputs>/emu_ref exists;
 - specify: Step 2's own questions (state or control; the source
-  directory), giving isamp and the source directory.
+  directory), giving isamp and the source directory;
+- the here-steps (here_steps): emu.sh's tool_setup_dir and
+  input_setup_dir, the banner, Step 1 (setup_samp.sh in the tools
+  image), Step 2's questions, samp.x (fed the rest of the answers, the
+  source directory bound at /inside_alt) and the moves of its files into
+  <run dir>/temp.
 
-Later: the setup step, samp.x (fed the rest of the answers), the moves
-into the run directory, and the job steps (do_samp.x, output/).
+The steps share a Context with: answers, runner, image (the tools
+image), input_dir, public_dir and cwd (the run parent, where emu.sh
+runs). They set isamp, source_dir, run_dir and temp_dir on it.
+
+Later: the job steps (do_samp.x, output/).
 
 PUBLICDIR in 1.2a's texts is replaced by the directory given as
 `public_dir` (where README_samp is). The input directory is used as the
@@ -16,6 +24,10 @@ samp.info later, match 1.2a's for the same path.
 """
 
 import os
+import shutil
+
+from emu.run import files
+from emu.run.steps import Here
 
 from . import ToolAbort
 
@@ -51,6 +63,21 @@ NO_DIR = "Directory "
 NO_DIR_END = " does not exist."
 ABORT_SAMP = "Aborting EMU Sampling Tool."
 ALTERNATE_CHOSEN = " ... sampling alternate run in "
+
+# What emu.sh writes into tool_setup_dir: emu_dir as the image sees it
+CONTAINER_EMU_DIR = "/ecco"
+# What emu_samp.sh writes into input_setup_dir before samp.x
+CONTAINER_INPUT_DIR = "/emu_input_dir"
+
+# Step 1 and samp.x's texts (shown by 1.2a's my_commands.sh and script)
+STEP1 = ["**** Step 1: Tool Setup", "     Running setup_samp.sh"]
+RUNNING_SAMP_X = "     Running samp.x"
+NO_DIR_OUT = "ERROR: samp.dir_out not found. Aborting."
+
+# The files samp.x leaves that go into <run dir>/temp, as emu_samp.sh moves
+# them: plain moves, then the masks through misc_move_files.sh
+TEMP_FILES = ("samp.info", "data.ecco", "samp.dir_out", "tool_setup_dir", "input_setup_dir")
+MASK_PATTERNS = ("*mask_C", "*mask_S", "*mask_W")
 
 # The default source directories under the inputs, for state (1) and control (2)
 DEFAULT_SOURCES = {"1": "emu_ref/diags",
@@ -139,3 +166,98 @@ def specify(answers, input_dir, cwd=None):
     source_dir = os.path.realpath(candidate)
     answers.say(echo_words(source_dir))
     return isamp, source_dir
+
+
+def write_setup_dirs(cwd, input_dir):
+    """What emu.sh writes before its menu: ./tool_setup_dir (the EMU dir
+    as the image sees it, /ecco) and ./input_setup_dir (the input
+    directory string as given).
+    """
+    # One line each, as `echo ... > file` writes them
+    for name, value in (("tool_setup_dir", CONTAINER_EMU_DIR), ("input_setup_dir", input_dir)):
+        with open(os.path.join(cwd, name), "w") as f:
+            f.write(value + "\n")
+
+
+def setup(ctx):
+    """Step 1: setup_samp.sh in the tools image (it copies samp.x and
+    data.ecco_adj into the run parent); ToolAbort if it fails.
+    """
+    # The texts 1.2a's my_commands.sh shows first
+    ctx.answers.say(" ")
+    for line in STEP1:
+        ctx.answers.say(line)
+    # The script, from the bound EMU dir, run in the run parent
+    status = ctx.runner.run(ctx.image, "${emu_dir}/emu/setup_samp.sh", ctx.cwd)
+    if status != 0:
+        raise ToolAbort(f"setup_samp.sh failed (exit status {status})", status=status)
+
+
+def run_samp_x(ctx):
+    """samp.x in the tools image: input_setup_dir reset to the container's
+    input path, then `./samp.x <isamp> /inside_alt` with the source dir
+    bound at /inside_alt and stdin fed from the answers; ToolAbort if it
+    fails.
+    """
+    ctx.answers.say(RUNNING_SAMP_X)
+    # input_setup_dir as samp.x sees the inputs, in the image
+    with open(os.path.join(ctx.cwd, "input_setup_dir"), "w") as f:
+        f.write(CONTAINER_INPUT_DIR + "\n")
+    # samp.x with its own questions answered from the same answers
+    status = ctx.answers.feed(ctx.runner, ctx.image, f"./samp.x {ctx.isamp} /inside_alt",
+                              ctx.cwd, alt=ctx.source_dir)
+    if status != 0:
+        hint = "; when replaying, the answers file may be too short" if ctx.answers.source else ""
+        raise ToolAbort(f"samp.x failed (exit status {status}{hint})", status=status)
+
+
+def move_to_temp(ctx):
+    """emu_samp.sh's moves after samp.x: the run dir is line 1 of
+    samp.dir_out (relative to the run parent; line 2, a container path,
+    is not used); samp.x's files go to <run dir>/temp, the masks through
+    the moves helper. objf_mask_T, samp.x and data.ecco_adj stay.
+    """
+    # samp.dir_out's first line, trimmed as `read` does
+    dir_out = os.path.join(ctx.cwd, "samp.dir_out")
+    if not os.path.isfile(dir_out):
+        ctx.answers.say(NO_DIR_OUT)
+        raise ToolAbort("samp.dir_out not found")
+    with open(dir_out) as f:
+        first = f.readline().strip()
+    ctx.run_dir = os.path.join(ctx.cwd, first)
+    ctx.temp_dir = os.path.join(ctx.run_dir, "temp")
+
+    # The plain moves (each must exist, as `mv` under bash -e)
+    for name in TEMP_FILES:
+        path = os.path.join(ctx.cwd, name)
+        if not os.path.lexists(path):
+            raise ToolAbort(f"mv: cannot stat './{name}': No such file or directory")
+        shutil.move(path, os.path.join(ctx.temp_dir, name))
+
+    # The masks, as misc_move_files.sh moves them (links' targets copied)
+    for pattern in MASK_PATTERNS:
+        files.move_files(ctx.cwd, ctx.temp_dir, pattern)
+
+
+def _setup_dirs(ctx):
+    """The here-step writing emu.sh's two files in the run parent."""
+    write_setup_dirs(ctx.cwd, ctx.input_dir)
+
+
+def _start(ctx):
+    """The here-step showing the banner and checking emu_ref."""
+    start(ctx.answers, ctx.input_dir, ctx.public_dir)
+
+
+def _specify(ctx):
+    """The here-step asking Step 2's questions; sets isamp and source_dir."""
+    ctx.isamp, ctx.source_dir = specify(ctx.answers, ctx.input_dir, cwd=ctx.cwd)
+
+
+def here_steps():
+    """samp's here-steps, in 1.2a's order (emu.sh, then emu_samp.sh up to
+    the moves into temp/).
+    """
+    return [Here("setup_dirs", _setup_dirs), Here("start", _start), Here("setup", setup),
+            Here("specify", _specify), Here("samp.x", run_samp_x),
+            Here("move_to_temp", move_to_temp)]

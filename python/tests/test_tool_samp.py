@@ -9,11 +9,15 @@ and the 1.2a aborts (no emu_ref, no such directory).
 import io
 import os
 import shlex
+import shutil
 from pathlib import Path
 
 import pytest
 
+import fakes
 from emu.run.answers import Answers
+from emu.run.runner import SingularityRunner
+from emu.run.steps import Context
 from emu.tools import ToolAbort
 from emu.tools import samp
 
@@ -173,3 +177,153 @@ def test_nonexistent_dir_aborts(tmp_path):
     # 1.2a's message, as bash's echo shows it
     assert screen.getvalue().splitlines()[-3:] == [
         "Directory  nowhere  does not exist.", "Aborting EMU Sampling Tool.", " "]
+
+
+# --- the spec step: setup, samp.x and the moves into temp/ (fakes) ---
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    """A fake tools image, inputs, a host EMU dir holding 1.2a's
+    setup_samp.sh and data.ecco_adj, an empty run parent, the fake
+    singularity first on PATH, and a Context for samp's here-steps.
+    """
+    image = fakes.make_tools_image(tmp_path / "images")
+    input_dir = str(fakes.make_inputs(tmp_path / "inputs"))
+    # The host EMU dir (bound at /ecco/emu): the real setup script and namelist
+    emu_dir = tmp_path / "prefix" / "ECCO-EIS" / "emu"
+    emu_dir.mkdir(parents=True)
+    shutil.copy(str(REPO / "emu" / "setup_samp.sh"), str(emu_dir / "setup_samp.sh"))
+    shutil.copyfile(str(REPO / "emu" / "data.ecco_adj"), str(emu_dir / "data.ecco_adj"))
+    run = tmp_path / "run"
+    run.mkdir()
+    # The fake singularity on PATH, logging its execs
+    bin_dir = tmp_path / "bin"
+    fakes.install_singularity(bin_dir)
+    log = tmp_path / "exec.log"
+    for key, value in fakes.fake_env(bin_dir, log).items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.delenv("emu_exe", raising=False)
+
+    class World:
+        pass
+    w = World()
+    w.image, w.input_dir, w.emu_dir, w.run, w.log = str(image), input_dir, emu_dir, run, log
+    w.runner = SingularityRunner(str(emu_dir), input_dir)
+    return w
+
+
+def context(w, lines):
+    """samp's Context for world w, replaying `lines`; and its screen."""
+    answers, screen = replay(lines)
+    ctx = Context(answers=answers, runner=w.runner, image=w.image, input_dir=w.input_dir,
+                  public_dir=PUBLIC, cwd=str(w.run))
+    return ctx, screen
+
+
+EXAMPLE1 = ["1", ""] + fakes.SAMP_EXAMPLE1
+RUN_DIR = "emu_samp_m_2_45_585_1"
+
+
+def test_setup_dir_files_as_emu_sh(world):
+    # emu.sh's files: the container's EMU dir, and the input path as given
+    w = world
+    samp.write_setup_dirs(str(w.run), w.input_dir)
+    assert (w.run / "tool_setup_dir").read_text() == "/ecco\n"
+    assert (w.run / "input_setup_dir").read_text() == w.input_dir + "\n"
+
+
+def test_setup_step_copies_samp_x_and_namelist(world):
+    w = world
+    ctx, screen = context(w, [])
+    samp.setup(ctx)
+    # setup_samp.sh's copies into the run parent
+    assert os.access(str(w.run / "samp.x"), os.X_OK)
+    assert (w.run / "data.ecco_adj").read_text() == (w.emu_dir / "data.ecco_adj").read_text()
+    assert screen.getvalue().splitlines()[-2:] == ["**** Step 1: Tool Setup",
+                                                   "     Running setup_samp.sh"]
+    # Run in the tools image, without the source dir
+    assert "/inside_alt" not in w.log.read_text()
+
+
+def test_example1_spec_files(world):
+    w = world
+    ctx, screen = context(w, EXAMPLE1)
+    for step in samp.here_steps():
+        step.func(ctx)
+    run_dir = w.run / RUN_DIR
+    temp = run_dir / "temp"
+    # samp.dir_out line 1 is used: the run dir under the run parent
+    assert ctx.run_dir == str(run_dir)
+    assert ctx.temp_dir == str(temp)
+    assert ctx.isamp == "1"
+    assert ctx.source_dir == w.input_dir + "/emu_ref/diags"
+    # The files moved into temp/, as Phase 0's layout
+    assert sorted(p.name for p in temp.iterdir()) == [
+        "data.ecco", "input_setup_dir", "objf_1_mask_C", "samp.dir_out", "samp.info",
+        "tool_setup_dir"]
+    assert (temp / "tool_setup_dir").read_text() == "/ecco\n"
+    assert (temp / "input_setup_dir").read_text() == "/emu_input_dir\n"
+    assert (temp / "samp.dir_out").read_text().splitlines()[1] == (
+        "/inside_out/" + RUN_DIR + "/temp")
+    assert "State sampled from   /inside_alt" in (temp / "samp.info").read_text()
+    # What stays in the run parent
+    assert sorted(p.name for p in w.run.iterdir()) == [
+        "data.ecco_adj", RUN_DIR, "objf_1_mask_T", "objf_mask_T", "samp.x"]
+    # samp.x ran as `samp.x 1 /inside_alt` with the source bound read-only
+    execs = w.log.read_text().splitlines()
+    assert len(execs) == 2
+    assert "%s:/inside_alt:ro" % ctx.source_dir in execs[1]
+    assert "/inside_alt" not in execs[0]
+    shown = screen.getvalue()
+    assert "     Running samp.x" in shown
+    # Every answer recorded: the bash ones, then those fed to samp.x
+    assert ctx.answers.lines == EXAMPLE1
+
+
+def test_samp_x_command_line(world, monkeypatch):
+    # The exact commands and alt dir given to the runner for samp.x
+    w = world
+    calls = []
+    monkeypatch.setattr(w.runner, "run", lambda image, commands, cwd, alt=None, stdin=None,
+                        on_sent=None: calls.append((image, commands, cwd, alt)) or 0)
+    ctx, _ = context(w, ["m"])
+    ctx.isamp, ctx.source_dir = "2", "/data/forcing"
+    (w.run / "samp.dir_out").write_text("emu_samp_x\n/inside_out/emu_samp_x/temp\n")
+    samp.run_samp_x(ctx)
+    assert calls == [(w.image, "./samp.x 2 /inside_alt", str(w.run), "/data/forcing")]
+    assert (w.run / "input_setup_dir").read_text() == "/emu_input_dir\n"
+
+
+def test_symlinked_mask_moved_by_the_helper(world, monkeypatch):
+    # A mask given as a link: its target copied into temp/, the link relinked
+    w = world
+    monkeypatch.setenv("FAKE_SAMP_MASK_LINK", "my_mask")
+    ctx, _ = context(w, EXAMPLE1)
+    for step in samp.here_steps():
+        step.func(ctx)
+    temp = w.run / RUN_DIR / "temp"
+    assert os.readlink(str(temp / "objf_1_mask_C")) == "./my_mask"
+    assert (temp / "my_mask").read_bytes() == (w.run / "my_mask").read_bytes()
+    assert not os.path.lexists(str(w.run / "objf_1_mask_C"))
+
+
+def test_short_answers_file_reported(world):
+    w = world
+    ctx, _ = context(w, EXAMPLE1[:5])
+    with pytest.raises(ToolAbort) as caught:
+        for step in samp.here_steps():
+            step.func(ctx)
+    assert "samp.x failed" in str(caught.value)
+    assert "answers file may be too short" in str(caught.value)
+
+
+def test_missing_samp_dir_out_aborts(world):
+    # samp.x stops without samp.dir_out (no grid file): 1.2a's message
+    w = world
+    os.remove(os.path.join(w.input_dir, "emu_ref", "XC.data"))
+    ctx, screen = context(w, EXAMPLE1)
+    with pytest.raises(ToolAbort) as caught:
+        for step in samp.here_steps():
+            step.func(ctx)
+    assert caught.value.status == 1
+    assert screen.getvalue().splitlines()[-1] == "ERROR: samp.dir_out not found. Aborting."
