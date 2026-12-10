@@ -2,10 +2,16 @@
 
     emu inputs fetch --dir DIR (--tools samp,trc | --all) [options]
     emu inputs status --dir DIR [--tools ...]   (reports progress; changes nothing)
+    emu setup ...                               (install or update EMU)
+    emu run samp [--answers FILE] [--input-dir DIR] [--scheduler direct|pbs]
+                 [--walltime HH:MM:SS] [--no-submit]
 
 Exit codes: 0 everything in place; 1 some files failed or weren't
 attempted (listed, and written to DIR/fetch_failures.txt); 2 usage,
-credential, connection or lock errors.
+credential, connection or lock errors. For `emu run`: 0 done (or the
+job written/submitted), 1 the tool stopped or failed (incl. Ctrl-C),
+2 it couldn't start (no install, runner or image, a refused directory,
+emu.lock held, a bad answers file or option, qsub failed).
 """
 
 import argparse
@@ -31,13 +37,28 @@ from emu.inputs.state import FetchState, LockHeldError
 from emu.inputs.status import collect_status, format_status
 from emu.inputs.tls import candidate_openers, cert_help, is_cert_error
 from emu.releases import ReleaseNotFoundError, load_release
-from emu.settings import SettingsError, default_input_dir, load_site
+from emu.run import steps as run_steps
+from emu.run.answers import Answers, AnswersError
+from emu.run.runner import RunnerError, SingularityRunner
+from emu.run.schedulers import DirectScheduler, JobFailed, PbsScheduler, SchedulerError
+from emu.settings import SettingsError, default_input_dir, load_personal, load_site
 from emu.setup import checks
 from emu.setup.guided import NotConfirmed, ask_setup
-from emu.setup.install import SetupError, run_setup
+from emu.setup.install import SetupError, check_image, run_setup
 from emu.setup.record import VersionError, installed_version
+from emu.tools import ToolAbort
+from emu.tools import samp as samp_tool
 
 EXIT_USAGE = 2
+# A tool stopped or failed (its own abort, a program or the job failed)
+EXIT_TOOL_FAILED = 1
+
+# The tools of `emu run`, by name
+RUN_TOOLS = {"samp": samp_tool}
+# The release `emu run` runs (the only one so far)
+RUN_RELEASE = "v4r4-llc90-flux"
+# The lock emu.sh uses, in the directory it runs in
+LOCK_FILE = "emu.lock"
 
 ENV_USER = "EMU_EARTHDATA_USER"
 ENV_PASSWORD = "EMU_WEBDAV_PASSWORD"
@@ -217,6 +238,27 @@ def build_parser(guided=False):
                          help="install the last commit even if the checkout has uncommitted "
                               "changes")
     setup_p.add_argument("--yes", action="store_true", help="ask no questions")
+
+    # `emu run TOOL`
+    run_p = subparsers.add_parser(
+        "run", help="run an EMU tool in the current directory (as emu.sh does)",
+        description="Run an EMU tool in the current directory, asking the tool's own "
+                    "questions (or replaying them from an answers file). The answers are "
+                    "saved in the run directory's temp/emu_answers.txt.")
+    run_p.add_argument("tool", choices=sorted(RUN_TOOLS), help="the tool to run")
+    run_p.add_argument("--answers", metavar="FILE",
+                       help="replay the answers in FILE (e.g. a run's emu_answers.txt) "
+                            "instead of asking")
+    run_p.add_argument("--input-dir", metavar="DIR",
+                       help="EMU input directory, used as given (default: the install's "
+                            "<inputs root>/<release>)")
+    run_p.add_argument("--scheduler", choices=["direct", "pbs"], default="direct",
+                       help="run the calculation now, here (direct, the default), or as a "
+                            "PBS job")
+    run_p.add_argument("--walltime", metavar="HH:MM:SS",
+                       help="pbs: the job's walltime (default: yours, else the site's)")
+    run_p.add_argument("--no-submit", action="store_true",
+                       help="pbs: only write the job script (in the run's temp/)")
 
     parser._inputs_parser = inputs
     return parser
@@ -927,6 +969,194 @@ def run_fetch(args):
     return exit_code
 
 
+class RunRefused(Exception):
+    """`emu run` can't start (no install, settings, directory, lock); says why."""
+
+
+def run_settings(args):
+    """The install's settings for `emu run`: (site, runner, tools image,
+    input dir). RunRefused when there is no install, or it has no
+    runner or tools image. The input dir is --input-dir as given, else
+    <inputs_root>/<release>.
+    """
+    # An install (EMU_HOME) with its site settings
+    try:
+        site = load_site()
+    except SettingsError as error:
+        raise RunRefused(str(error))
+    if site is None:
+        raise RunRefused("running EMU's tools needs an EMU install (made with `emu setup`; "
+                         "EMU_HOME is not set): this emu is a development checkout")
+    # The runner and the tools image, from `emu setup`
+    if site.runner is None:
+        raise RunRefused(f"this install has no runner for EMU's programs ({site.path} has "
+                         "none); set it and the images with `emu setup --runner singularity "
+                         "--tools-image SIF --mitgcm-image SIF`")
+    if site.tools_image is None:
+        raise RunRefused(f"this install has no tools image ({site.path} has no images.tools); "
+                         "set it with `emu setup --tools-image SIF`")
+    # The input directory string, as given (not resolved)
+    input_dir = args.input_dir or default_input_dir(RUN_RELEASE, site)
+    try:
+        runner = SingularityRunner.from_install(input_dir)
+    except RunnerError as error:
+        raise RunRefused(str(error))
+    return site, runner, site.tools_image, input_dir
+
+
+def _same_or_under(path, top):
+    """Whether path (resolved) is top (resolved) or inside it."""
+    path, top = os.path.realpath(path), os.path.realpath(top)
+    return path == top or path.startswith(top.rstrip(os.sep) + os.sep)
+
+
+def refused_directory(cwd, prefix, input_dir, images):
+    """Why `emu run` may not run in cwd (as emu.sh refuses EMU's own
+    directories), or None: the install prefix or anything under it, the
+    input directory, or a directory holding the images.
+    """
+    # The install (programs and user interface) and everything in it
+    if _same_or_under(cwd, prefix):
+        return f"{cwd} is EMU's install directory {prefix} (or inside it)"
+    # The input files
+    if os.path.realpath(cwd) == os.path.realpath(input_dir):
+        return f"{cwd} is the input directory {input_dir}"
+    # Where the images are
+    for image in images:
+        folder = os.path.dirname(image)
+        if os.path.realpath(cwd) == os.path.realpath(folder):
+            return f"{cwd} is the images' directory {folder}"
+    return None
+
+
+def make_scheduler(args, site, runner, tool):
+    """The scheduler for --scheduler (walltime checked now); RunRefused
+    when the options don't fit it or the site has no PBS.
+    """
+    # The PBS-only options need --scheduler pbs
+    if args.scheduler != "pbs":
+        for given, option in ((args.walltime, "--walltime"), (args.no_submit, "--no-submit")):
+            if given:
+                raise RunRefused(f"{option} is for batch jobs; use it with --scheduler pbs")
+        return DirectScheduler(runner)
+    # A PBS job: the site must have PBS; personal #PBS lines and walltime
+    if site.batch_system != "pbs":
+        raise RunRefused("--scheduler pbs needs an EMU install whose site settings have a "
+                         "batch system (`emu setup --batch pbs`)")
+    try:
+        return PbsScheduler(runner, tool, site=site, personal=load_personal(),
+                            walltime=args.walltime, submit=not args.no_submit)
+    except (SchedulerError, SettingsError) as error:
+        raise RunRefused(str(error))
+
+
+def take_lock(cwd, text):
+    """Create <cwd>/emu.lock holding text, as emu.sh writes it; RunRefused
+    with emu.sh's message when it exists (another run here).
+    """
+    path = os.path.join(cwd, LOCK_FILE)
+    # Created only if absent, so two runs can't both take it
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    except FileExistsError:
+        # Who holds it: its first line, as emu.sh reads it
+        try:
+            with open(path) as f:
+                holder = f.readline().strip()
+        except OSError:
+            holder = "(unknown)"
+        raise RunRefused("*** CONFLICT ***\n"
+                         f"EMU {holder} is already running in this directory.\n"
+                         "Wait until it finishes or run EMU in another directory.\n"
+                         f"(or delete file {LOCK_FILE} and rerun EMU if previous run was "
+                         "aborted.)")
+    except OSError as error:
+        raise RunRefused(f"Can't create {path}: {error.strerror}")
+    # One line, as `echo "<text>" > emu.lock`
+    with os.fdopen(fd, "w") as f:
+        f.write(text + "\n")
+    return path
+
+
+def run_tool(args):
+    """`emu run TOOL`: the checks, then the tool's steps in the current
+    directory under emu.lock; the answers saved in the run's temp/ (or
+    ./emu_answers.txt.partial). Returns the exit code.
+    """
+    tool = RUN_TOOLS[args.tool]
+    prog = f"emu run {args.tool}"
+    cwd = os.getcwd()
+
+    # Everything that can be checked before anything is written
+    try:
+        site, runner, image, input_dir = run_settings(args)
+        images = [p for p in (site.tools_image, site.mitgcm_image) if p]
+        problem = refused_directory(cwd, os.environ["EMU_HOME"], input_dir, images)
+        if problem:
+            raise RunRefused(f"EMU cannot be run from within EMU's directories: {problem}. "
+                             "Change directories and try again (e.g. cd ~/).")
+        # The answers: replayed from --answers (header checked), else the terminal
+        if args.answers:
+            answers = Answers.from_file(args.answers, args.tool, __version__, RUN_RELEASE)
+        else:
+            answers = Answers(args.tool, __version__, RUN_RELEASE)
+        scheduler = make_scheduler(args, site, runner, args.tool)
+        # The tools image: its labels say it is one, for this release
+        image = check_image(image, "tools", [RUN_RELEASE])
+    except (RunRefused, AnswersError, SetupError) as error:
+        print(f"{prog}: {error}", file=sys.stderr)
+        return EXIT_USAGE
+
+    # PUBLICDIR in the tool's texts: the install's EMU directory (README_<tool>)
+    ctx = run_steps.Context(answers=answers, runner=runner, image=image, input_dir=input_dir,
+                            public_dir=runner.emu_dir, cwd=cwd, temp_dir=None)
+    try:
+        take_lock(cwd, tool.LOCK_TEXT)
+    except RunRefused as error:
+        print(f"{prog}: {error}", file=sys.stderr)
+        return EXIT_USAGE
+
+    # The run, under the lock; files readable by all, as emu.sh's umask
+    old_umask = os.umask(0o022)
+    saved = None
+    try:
+        all_steps = tool.steps()
+        run_steps.run_here(all_steps, ctx)
+        # All answers are known once the here-steps are done: save them
+        saved = answers.save(ctx.temp_dir)
+        print(f"The answers are saved in {saved} (rerun with --answers {saved}).")
+        scheduler.run(run_steps.job_steps(all_steps, ctx), ctx.temp_dir)
+        return EXIT_OK
+    except ToolAbort as error:
+        print(f"{prog}: {error}", file=sys.stderr)
+        return EXIT_TOOL_FAILED
+    except (AnswersError, JobFailed) as error:
+        print(f"{prog}: {error}", file=sys.stderr)
+        return EXIT_TOOL_FAILED
+    except (SchedulerError, RunnerError) as error:
+        print(f"{prog}: {error}", file=sys.stderr)
+        return EXIT_USAGE
+    except KeyboardInterrupt:
+        print(f"\n{prog}: interrupted", file=sys.stderr)
+        return EXIT_TOOL_FAILED
+    finally:
+        # The answers given so far, if not saved yet: the run's temp/ if it
+        # exists, else ./emu_answers.txt.partial
+        if saved is None:
+            temp = ctx.temp_dir if ctx.temp_dir and os.path.isdir(ctx.temp_dir) else None
+            try:
+                where = answers.save(temp, cwd=cwd)
+                print(f"{prog}: the answers given are in {where}", file=sys.stderr)
+            except OSError as error:
+                print(f"{prog}: could not save the answers: {error.strerror}", file=sys.stderr)
+        os.umask(old_umask)
+        # The lock goes however the run ended
+        try:
+            os.remove(os.path.join(cwd, LOCK_FILE))
+        except OSError:
+            pass
+
+
 def main(argv=None):
     # Write each printed line out at once, so a run under nohup shows its
     # opening lines in the output file straight away, not only at the end
@@ -955,6 +1185,8 @@ def main(argv=None):
                 print("\nemu setup: stopped; nothing was installed.", file=sys.stderr)
                 return EXIT_USAGE
         return run_setup(args)
+    if args.command == "run":
+        return run_tool(args)
     if args.inputs_command == "fetch":
         # umask 022 for the whole command, so everything it creates in a
         # shared input directory (directories, logs, job scripts as well
