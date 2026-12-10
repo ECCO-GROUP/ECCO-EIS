@@ -108,6 +108,12 @@ class Answers:
         screen.write(text + "\n")
         screen.flush()
 
+    def say(self, text):
+        """Show one line of a tool's messages, on the same screen as the
+        questions (and in order with them).
+        """
+        self._say(text)
+
     def _next_line(self, question):
         """The next raw answer line (without its newline) for `question`."""
         # Replaying: the next line of the file, shown as if typed
