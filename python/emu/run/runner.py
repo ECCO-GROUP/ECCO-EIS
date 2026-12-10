@@ -1,0 +1,130 @@
+"""The Singularity runner: runs a bash command list inside one of EMU's
+images, with the binds 1.2a's scripts use:
+
+    <prefix>/ECCO-EIS/emu  -> /ecco/emu       (read-only)
+    <input dir>            -> /emu_input_dir  (read-only)
+    <run dir (cwd)>        -> /inside_out
+    <alt dir> (optional)   -> /inside_alt     (read-only)
+
+The commands start in /inside_out. The program's stdout and stderr are
+inherited (never piped: gfortran fully buffers its output when it isn't a
+terminal, so prompts would come late). Its stdin is either inherited or
+a pipe fed one line at a time from an iterable, flushed per line; the
+pipe is closed (end of file) when the lines run out, and no more lines
+are sent once the program has exited.
+"""
+
+import os
+import shlex
+import subprocess
+import threading
+
+SINGULARITY = "singularity"
+TREE = "ECCO-EIS"
+
+
+class RunnerError(Exception):
+    """A program can't be run (missing image, no install); says why."""
+
+
+class SingularityRunner:
+    """Runs commands in an image with EMU's binds (see the module doc)."""
+
+    def __init__(self, emu_dir, input_dir, singularity=SINGULARITY):
+        self.emu_dir = emu_dir
+        self.input_dir = input_dir
+        self.singularity = singularity
+
+    @classmethod
+    def from_install(cls, input_dir, environ=None):
+        """The runner of this install: its EMU dir is <EMU_HOME>/ECCO-EIS/emu."""
+        # The install's own copy of ECCO-EIS, found from EMU_HOME
+        environ = os.environ if environ is None else environ
+        home = environ.get("EMU_HOME")
+        if not home:
+            raise RunnerError("running EMU's programs needs an EMU install (made with "
+                              "`emu setup`; EMU_HOME is not set): this emu is a "
+                              "development checkout")
+        return cls(os.path.join(home, TREE, "emu"), input_dir)
+
+    def command_line(self, image, commands, cwd, alt=None):
+        """The singularity exec argument list running `commands` (bash,
+        starting in /inside_out) in `image`, with cwd bound at /inside_out.
+        """
+        # The image must exist (checked now, not by singularity later)
+        if not os.path.isfile(image):
+            raise RunnerError(f"the image {image} doesn't exist (see images in the site "
+                              "settings, `emu setup`)")
+        # The binds, as 1.2a's scripts make them
+        binds = [f"{self.emu_dir}:/ecco/emu:ro",
+                 f"{self.input_dir}:/emu_input_dir:ro",
+                 f"{cwd}:/inside_out"]
+        if alt is not None:
+            binds.append(f"{alt}:/inside_alt:ro")
+        # singularity exec, the binds, the image, and the commands for bash
+        args = [self.singularity, "exec"]
+        for bind in binds:
+            args += ["--bind", bind]
+        return args + [image, "bash", "-c", "cd /inside_out\n" + commands]
+
+    def command_text(self, image, commands, cwd, alt=None):
+        """command_line as one shell-quoted line, for job scripts."""
+        return " ".join(shlex.quote(a) for a in self.command_line(image, commands, cwd, alt))
+
+    def run(self, image, commands, cwd, alt=None, stdin=None, on_sent=None):
+        """Run `commands` in `image` from cwd and return the exit status.
+        stdin None: the program reads this process's stdin. Otherwise an
+        iterable of lines fed to its stdin (see the module doc); on_sent,
+        if given, is called with each line once it has been written.
+        """
+        args = self.command_line(image, commands, cwd, alt)
+        # Inherited stdout/stderr; stdin a pipe only when lines are given
+        proc = subprocess.Popen(args, cwd=cwd,
+                                stdin=None if stdin is None else subprocess.PIPE)
+        pump = None
+        try:
+            # Feed the lines from a thread, so the program's exit is seen
+            # while the pump waits for the next line
+            if stdin is not None:
+                pump = threading.Thread(target=_pump, args=(proc, stdin, on_sent),
+                                        daemon=True)
+                pump.start()
+            status = proc.wait()
+        finally:
+            # On an error or Ctrl-C, don't leave the program running
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait()
+        # Let the pump see the exit; it may be blocked waiting for a line
+        # (a terminal read), so don't wait for it long
+        if pump is not None:
+            pump.join(timeout=1)
+        return status
+
+
+def _pump(proc, lines, on_sent):
+    """Write lines to proc's stdin one at a time, flushing each; close
+    it when they run out; stop once proc has exited.
+    """
+    pipe = proc.stdin
+    try:
+        for line in lines:
+            # The program has exited: this line and any after aren't sent
+            if proc.poll() is not None:
+                break
+            # Write and flush one line, so the program gets it now
+            text = line if line.endswith("\n") else line + "\n"
+            try:
+                pipe.write(text.encode())
+                pipe.flush()
+            except (BrokenPipeError, OSError, ValueError):
+                break
+            # Tell the caller (the answers record) it was sent
+            if on_sent is not None:
+                on_sent(line.rstrip("\n"))
+    finally:
+        # End of the lines (or of the program): end of file for it
+        try:
+            pipe.close()
+        except (BrokenPipeError, OSError):
+            pass
