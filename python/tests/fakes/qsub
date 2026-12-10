@@ -1,0 +1,11 @@
+#!/bin/bash
+# Fake qsub for the tests (never a real batch job).
+# Logs "cwd=<dir> <args>" to $FAKE_QSUB_LOG (if set); with FAKE_QSUB_FAIL
+# set it fails as an unauthorized request; otherwise prints a job ID
+# ($FAKE_QSUB_JOBID, default 25443584.pbspl1.nas.nasa.gov).
+echo "cwd=$PWD $*" >> "${FAKE_QSUB_LOG:-/dev/null}"
+if [ -n "$FAKE_QSUB_FAIL" ]; then
+    echo 'qsub: Unauthorized Request' >&2
+    exit 1
+fi
+echo "${FAKE_QSUB_JOBID:-25443584.pbspl1.nas.nasa.gov}"

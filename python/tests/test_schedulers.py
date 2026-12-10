@@ -1,8 +1,11 @@
-"""Tests of the steps (emu.run.steps) and the direct scheduler
+"""Tests of the steps (emu.run.steps) and the schedulers
 (emu.run.schedulers): here-steps run on the host before the job; job
 steps (container commands and shell lines) run in order in the run dir
 and stop at the first failure; the job rendered as bash passes bash -n,
-holds the runner's exact command lines and does what the direct run does.
+holds the runner's exact command lines and does what the direct run does;
+the PBS scheduler's script (#PBS lines, walltime, -o, the steps, the
+script moved to output/) gives the same output/ as the direct run, and
+is submitted with a fake qsub (or the command printed).
 """
 
 import os
@@ -13,7 +16,9 @@ import pytest
 import fakes
 from emu.run import files
 from emu.run.runner import SingularityRunner
-from emu.run.schedulers import DirectScheduler, JobFailed, job_script
+from emu.run.schedulers import (DirectScheduler, JobFailed, PbsScheduler, SchedulerError,
+                                 choose_walltime, job_script)
+from emu.settings import Site
 from emu.run.steps import (Container, Context, Here, JobStep, Mode, Shell, job_steps,
                            render_steps, run_here, split)
 
@@ -198,3 +203,218 @@ def test_render_steps_quotes_job_dir(world, tmp_path):
     script.write_text(text)
     assert subprocess.run(["bash", str(script)]).returncode == 0
     assert (odd / "x").exists()
+
+
+# PBS scheduler
+
+def pbs_site(walltime="02:00:00"):
+    """Site settings with PBS lines and a default walltime."""
+    return Site("/site.json", "/inputs", batch_system="pbs",
+                directives=["-l select=1:ncpus=1:model=bro", "-q devel"], walltime=walltime)
+
+
+def tool_steps(w, run_dir):
+    """Steps like samp's: a here-step making <run>/temp, then job steps
+    run in temp/ ending with the post-run moves into ../output.
+    """
+    def setup(ctx):
+        # The run dir and its temp/, as the spec step makes them
+        (run_dir / "temp").mkdir(parents=True)
+        (run_dir / "temp" / "samp.info").write_text("from /inside_alt\n")
+        ctx.alt = str(w.inputs / "emu_ref" / "diags")
+
+    def calc(ctx):
+        # The calculation in the image, then the sed and the moves
+        return [Container(w.image, 'echo "$FAKE_INSIDE_ALT" > samp.txt\necho m > x_mask_C',
+                          alt=ctx.alt),
+                Shell('sed -i "s| /inside_alt| %s|g" samp.info\nmkdir ../output\n'
+                      'mv samp.info samp.txt ../output' % ctx.alt),
+                Shell(files.bash_snippet(".", "../output", "*mask_C"))]
+    return [Here("setup", setup), JobStep("calc", calc)]
+
+
+def prepared(w, run_dir):
+    """Run tool_steps' here-steps; (resolved job steps, temp dir)."""
+    steps = tool_steps(w, run_dir)
+    ctx = Context()
+    run_here(steps, ctx)
+    return job_steps(steps, ctx), run_dir / "temp"
+
+
+@pytest.fixture
+def qsub(tmp_path, monkeypatch):
+    """The fake qsub first on PATH; its log file."""
+    bin_dir = tmp_path / "qsub_bin"
+    fakes.install_qsub(bin_dir)
+    monkeypatch.setenv("PATH", "%s%s%s" % (bin_dir, os.pathsep, os.environ["PATH"]))
+    log = tmp_path / "qsub.log"
+    monkeypatch.setenv("FAKE_QSUB_LOG", str(log))
+    monkeypatch.delenv("FAKE_QSUB_FAIL", raising=False)
+    return log
+
+
+def test_choose_walltime_order():
+    site = pbs_site()
+    mine = {"pbs": {"walltime": "03:00:00"}}
+    assert choose_walltime("00:30:00", site, mine) == "00:30:00"
+    assert choose_walltime(None, site, mine) == "03:00:00"
+    assert choose_walltime(None, site, {}) == "02:00:00"
+    assert choose_walltime(None, pbs_site(walltime=None), {}, default="00:05:00") == "00:05:00"
+    assert choose_walltime(None, None, {}, default="00:05:00") == "00:05:00"
+    with pytest.raises(SchedulerError, match="--walltime"):
+        choose_walltime("1h", site, {})
+    with pytest.raises(SchedulerError, match="settings.json"):
+        choose_walltime(None, site, {"pbs": {"walltime": "x"}})
+
+
+def test_pbs_script_contents(world, qsub):
+    w = world
+    run_dir = w.tmp / "emu_samp_m_2_1"
+    resolved, temp = prepared(w, run_dir)
+    personal = {"pbs": {"directives": ["-W group_list=g12345", "-q devel"]}}
+    sched = PbsScheduler(w.runner, "samp", site=pbs_site(), personal=personal,
+                         walltime="00:10:00", submit=False, out=lambda m: None)
+    assert sched.run(resolved, str(temp)) is None
+    path = sched.script_path(str(temp))
+    assert path == str(temp / "pbs_samp.sh")
+    text = (temp / "pbs_samp.sh").read_text()
+    lines = text.splitlines()
+    # The #PBS lines: fixed ones, the walltime, -o the run dir, site then personal (once)
+    assert lines[:8] == ["#!/bin/bash",
+                         "#PBS -S /bin/bash",
+                         "#PBS -l walltime=00:10:00",
+                         "#PBS -j oe",
+                         "#PBS -o %s/" % run_dir,
+                         "#PBS -l select=1:ncpus=1:model=bro",
+                         "#PBS -q devel",
+                         "#PBS -W group_list=g12345"]
+    assert text.count("-q devel") == 1
+    # The steps: the runner's command line and the post-run moves
+    container = resolved[0].parts[0]
+    assert w.runner.command_text(container.image, container.commands, str(temp),
+                                 container.alt) in text
+    assert "mkdir ../output" in text and "sed -i" in text
+    assert files.bash_snippet(".", "../output", "*mask_C") in text
+    # The last step moves the script itself to output/
+    assert "# step: move the job script" in text
+    assert "mv %s/pbs_samp.sh %s/output/" % (temp, run_dir) in text.split(
+        "# step: move the job script")[1]
+    assert os.access(path, os.X_OK)
+    assert subprocess.run(["bash", "-n", path]).returncode == 0
+    # Not submitted
+    assert not qsub.exists()
+
+
+def test_pbs_walltime_defaults_to_site_and_personal(world, qsub):
+    w = world
+    for name, personal, expect in (("a", {}, "02:00:00"),
+                                   ("b", {"pbs": {"walltime": "04:00:00"}}, "04:00:00")):
+        resolved, temp = prepared(w, w.tmp / name)
+        sched = PbsScheduler(w.runner, "samp", site=pbs_site(), personal=personal,
+                             submit=False, out=lambda m: None)
+        sched.run(resolved, str(temp))
+        assert "#PBS -l walltime=%s\n" % expect in (temp / "pbs_samp.sh").read_text()
+
+
+def test_pbs_script_gives_same_output_as_direct(world, qsub):
+    w = world
+    trees = {}
+    for kind in ("direct", "pbs"):
+        run_dir = w.tmp / kind / "emu_samp_run"
+        resolved, temp = prepared(w, run_dir)
+        if kind == "direct":
+            DirectScheduler(w.runner).run(resolved, str(temp))
+        else:
+            sched = PbsScheduler(w.runner, "samp", site=pbs_site(), submit=False,
+                                 out=lambda m: None)
+            path = sched.write(resolved, str(temp))
+            # Run as BATCH_COMMAND=bash would, from elsewhere
+            assert subprocess.run(["bash", path], cwd=str(w.tmp)).returncode == 0
+            # The script ended in output/; take it out to compare the rest
+            assert not os.path.exists(path)
+            moved = run_dir / "output" / "pbs_samp.sh"
+            assert moved.read_text().startswith("#!/bin/bash\n#PBS")
+            moved.unlink()
+        trees[kind] = (tree(run_dir / "output"), tree(run_dir / "temp"))
+    assert trees["direct"] == trees["pbs"]
+    output = trees["pbs"][0]
+    assert sorted(output) == ["samp.info", "samp.txt", "x_mask_C"]
+    assert output["samp.info"].decode() == "from %s\n" % (w.inputs / "emu_ref" / "diags")
+
+
+def test_pbs_failed_job_keeps_script_in_temp(world, qsub):
+    w = world
+    run_dir = w.tmp / "emu_samp_fail"
+    (run_dir / "temp").mkdir(parents=True)
+    steps = [JobStep("bad", [Shell("false")])]
+    sched = PbsScheduler(w.runner, "samp", submit=False, out=lambda m: None)
+    path = sched.write(job_steps(steps, Context()), str(run_dir / "temp"))
+    assert subprocess.run(["bash", path]).returncode != 0
+    assert os.path.exists(path) and not (run_dir / "output").exists()
+
+
+def test_pbs_submits_with_qsub_and_prints_job_id(world, qsub):
+    w = world
+    resolved, temp = prepared(w, w.tmp / "emu_samp_sub")
+    said = []
+    sched = PbsScheduler(w.runner, "samp", site=pbs_site(), out=said.append)
+    job_id = sched.run(resolved, str(temp))
+    assert job_id == "25443584.pbspl1.nas.nasa.gov"
+    path = str(temp / "pbs_samp.sh")
+    # qsub run from temp/ with the script
+    assert qsub.read_text() == "cwd=%s %s\n" % (temp, path)
+    assert any(job_id in line for line in said)
+    # Submitting doesn't run the job
+    assert not (w.tmp / "emu_samp_sub" / "output").exists()
+
+
+def test_pbs_no_submit_prints_command(world, qsub):
+    w = world
+    resolved, temp = prepared(w, w.tmp / "emu_samp_ns")
+    said = []
+    sched = PbsScheduler(w.runner, "samp", site=pbs_site(), submit=False, out=said.append)
+    assert sched.run(resolved, str(temp)) is None
+    assert "qsub %s" % (temp / "pbs_samp.sh") in "\n".join(said)
+    assert not qsub.exists()
+
+
+def test_pbs_failing_qsub_reported(world, qsub, monkeypatch):
+    w = world
+    monkeypatch.setenv("FAKE_QSUB_FAIL", "1")
+    resolved, temp = prepared(w, w.tmp / "emu_samp_qf")
+    sched = PbsScheduler(w.runner, "samp", site=pbs_site(), out=lambda m: None)
+    with pytest.raises(SchedulerError, match="qsub failed: qsub: Unauthorized Request") as info:
+        sched.run(resolved, str(temp))
+    assert str(temp / "pbs_samp.sh") in str(info.value)
+
+
+def test_pbs_no_qsub_on_host_reported(world):
+    w = world
+    resolved, temp = prepared(w, w.tmp / "emu_samp_nq")
+    sched = PbsScheduler(w.runner, "samp", site=pbs_site(), out=lambda m: None,
+                         which=lambda name: None)
+    with pytest.raises(SchedulerError, match="qsub was not found"):
+        sched.run(resolved, str(temp))
+
+
+def test_pbs_existing_script_not_overwritten(world, qsub):
+    w = world
+    resolved, temp = prepared(w, w.tmp / "emu_samp_ex")
+    (temp / "pbs_samp.sh").write_text("old\n")
+    sched = PbsScheduler(w.runner, "samp", submit=False, out=lambda m: None)
+    with pytest.raises(SchedulerError, match="Can't write"):
+        sched.run(resolved, str(temp))
+    assert (temp / "pbs_samp.sh").read_text() == "old\n"
+
+
+def test_pbs_run_dir_with_spaces_refused(world):
+    w = world
+    resolved, temp = prepared(w, w.tmp / "a b" / "emu_samp")
+    sched = PbsScheduler(w.runner, "samp", submit=False, out=lambda m: None)
+    with pytest.raises(SchedulerError, match="spaces"):
+        sched.run(resolved, str(temp))
+
+
+def test_pbs_bad_walltime_refused_before_anything(world):
+    with pytest.raises(SchedulerError, match="HH:MM:SS"):
+        PbsScheduler(world.runner, "samp", walltime="10")

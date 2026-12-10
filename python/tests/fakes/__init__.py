@@ -1,6 +1,6 @@
-"""Shared test fakes: a fake `singularity`, fake samp.x / do_samp.x and
-the small trees they work on (an image root, an inputs directory), so no
-test runs a real container, EMU program or job.
+"""Shared test fakes: a fake `singularity`, a fake `qsub`, fake samp.x /
+do_samp.x and the small trees they work on (an image root, an inputs
+directory), so no test runs a real container, EMU program or job.
 
 Tests import this as `fakes` (pytest puts python/tests on sys.path).
 """
@@ -14,6 +14,7 @@ from pathlib import Path
 # Where the fake programs live
 FAKES = Path(__file__).resolve().parent
 SINGULARITY = FAKES / "singularity"
+QSUB = FAKES / "qsub"
 
 # Example 1's answers to samp.x (after the bash prompts): monthly, OBP,
 # a point by lon/lat 0, 90, relative to the global mean, scale 1, end
@@ -32,6 +33,16 @@ def install_singularity(bin_dir):
     bin_dir.mkdir(parents=True, exist_ok=True)
     target = bin_dir / "singularity"
     shutil.copyfile(SINGULARITY, target)
+    target.chmod(0o755)
+    return target
+
+
+def install_qsub(bin_dir):
+    """Put the fake `qsub` into bin_dir; returns its path."""
+    bin_dir = Path(bin_dir)
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    target = bin_dir / "qsub"
+    shutil.copyfile(QSUB, target)
     target.chmod(0o755)
     return target
 
