@@ -10,7 +10,12 @@ settings, and works as before.
      "batch": {"system": "pbs",
                "directives": ["-l select=1:ncpus=40:model=cas_ait", "-q long"],
                "walltime": "24:00:00",
-               "front_end": "pfe"}}
+               "front_end": "pfe"},
+     "runner": "singularity",
+     "images": {"mitgcm": "/sif/emu-mitgcm.sif", "tools": "/sif/emu-tools.sif"}}
+
+`runner` and `images` are needed only to run EMU's tools (`emu run`); a
+download-only install has neither.
 
 Personal settings are each user's own, in `~/.emu/settings.json`
 (directory mode 700, file mode 600), written only with their OK:
@@ -30,6 +35,8 @@ PERSONAL_DIR = ".emu"
 PERSONAL_FILE = "settings.json"
 
 BATCH_SYSTEMS = ("pbs", "none")
+RUNNERS = ("singularity",)
+IMAGE_KINDS = ("mitgcm", "tools")
 WALLTIME = re.compile(r"^\d+:\d\d:\d\d$")
 
 
@@ -41,7 +48,8 @@ class Site:
     """The site settings of an install."""
 
     def __init__(self, path, inputs_root, python=None, batch_system="none", directives=(),
-                 walltime=None, front_end=None):
+                 walltime=None, front_end=None, runner=None, mitgcm_image=None,
+                 tools_image=None):
         self.path = path
         self.inputs_root = inputs_root
         self.python = python
@@ -49,6 +57,9 @@ class Site:
         self.directives = list(directives)
         self.walltime = walltime
         self.front_end = front_end
+        self.runner = runner
+        self.mitgcm_image = mitgcm_image
+        self.tools_image = tools_image
 
 
 def _read_json_object(path):
@@ -122,8 +133,27 @@ def parse_site(data, path):
         raise bad("batch.front_end", f"must be a host name (letters, digits, . _ -), "
                                      f"not {front_end!r}")
 
+    # runner: optional; how EMU's programs are run (only singularity so far)
+    runner = data.get("runner")
+    if runner is not None and runner not in RUNNERS:
+        raise bad("runner", f"must be one of {', '.join(RUNNERS)}, not {runner!r}")
+
+    # images: optional section; each image an absolute path
+    images = data.get("images", {})
+    if not isinstance(images, dict):
+        raise bad("images", "must be a JSON object ({...})")
+    for kind in IMAGE_KINDS:
+        image = images.get(kind)
+        if image is None:
+            continue
+        if not isinstance(image, str) or not image:
+            raise bad(f"images.{kind}", "must be given as a path (text)")
+        if not os.path.isabs(image):
+            raise bad(f"images.{kind}", f"must be an absolute path, not {image!r}")
+
     return Site(path, root, python=python, batch_system=system, directives=directives,
-                walltime=walltime, front_end=front_end)
+                walltime=walltime, front_end=front_end, runner=runner,
+                mitgcm_image=images.get("mitgcm"), tools_image=images.get("tools"))
 
 
 def personal_path(home=None):

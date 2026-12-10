@@ -56,6 +56,29 @@ def test_unknown_keys_are_ignored(tmp_path):
     assert site.inputs_root == SITE["inputs_root"]
 
 
+def test_runner_and_images_read(tmp_path):
+    # The runner and the two images, as emu setup writes them
+    content = dict(SITE, runner="singularity",
+                   images={"mitgcm": "/sif/emu-mitgcm.sif", "tools": "/sif/emu-tools.sif"})
+    site = settings.load_site(_install(tmp_path, content))
+    assert site.runner == "singularity"
+    assert site.mitgcm_image == "/sif/emu-mitgcm.sif"
+    assert site.tools_image == "/sif/emu-tools.sif"
+
+
+def test_runner_and_images_absent_are_none(tmp_path):
+    # A download-only install has neither; it reads as before
+    site = settings.load_site(_install(tmp_path, SITE))
+    assert site.runner is None
+    assert site.mitgcm_image is None and site.tools_image is None
+
+
+def test_images_may_be_given_one_at_a_time(tmp_path):
+    # Each image is optional on its own
+    site = settings.load_site(_install(tmp_path, dict(SITE, images={"tools": "/sif/t.sif"})))
+    assert site.tools_image == "/sif/t.sif" and site.mitgcm_image is None
+
+
 def test_emu_home_without_site_json(tmp_path):
     with pytest.raises(SettingsError, match="site.json"):
         settings.load_site({"EMU_HOME": str(tmp_path)})
@@ -74,6 +97,13 @@ def test_emu_home_without_site_json(tmp_path):
     ({"inputs_root": "/d", "batch": {"system": "pbs", "directives": [1]}}, "batch.directives"),
     ({"inputs_root": "/d", "batch": {"system": "pbs", "walltime": "24h"}}, "batch.walltime"),
     ({"inputs_root": "/d", "batch": {"system": "pbs", "front_end": 1}}, "batch.front_end"),
+    ({"inputs_root": "/d", "runner": "docker"}, "runner"),
+    ({"inputs_root": "/d", "runner": 1}, "runner"),
+    ({"inputs_root": "/d", "images": []}, "images"),
+    ({"inputs_root": "/d", "images": {"mitgcm": 1}}, "images.mitgcm"),
+    ({"inputs_root": "/d", "images": {"mitgcm": "rel/m.sif"}}, "images.mitgcm"),
+    ({"inputs_root": "/d", "images": {"tools": ""}}, "images.tools"),
+    ({"inputs_root": "/d", "images": {"tools": "t.sif"}}, "images.tools"),
 ])
 def test_bad_site_json_names_the_file_and_the_problem(tmp_path, content, problem):
     env = _install(tmp_path, content)

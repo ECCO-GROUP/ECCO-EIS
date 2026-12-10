@@ -28,9 +28,21 @@ import pytest
 # it in the first place.)
 _REPO_ROOT = os.path.realpath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path[:] = [p for p in sys.path if os.path.realpath(p or os.getcwd()) != _REPO_ROOT]
+# The tests test the emu package next to them (python/emu), also when
+# the venv's editable install points at another checkout (e.g. when run
+# from a git worktree): put python/ first on sys.path (searched before the
+# editable finder) and on PYTHONPATH for test subprocesses.
+_PACKAGE_ROOT = os.path.join(_REPO_ROOT, "python")
+sys.path.insert(0, _PACKAGE_ROOT)
+os.environ["PYTHONPATH"] = os.pathsep.join(
+    [_PACKAGE_ROOT] + [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p])
+
+# Drop any emu already imported from elsewhere (a namespace package from
+# the repo root, or another checkout's package)
 for _name in [n for n in sys.modules if n == "emu" or n.startswith("emu.")]:
-    if getattr(sys.modules[_name], "__file__", None) is None:
-        del sys.modules[_name]  # the wrong emu, imported as a namespace package
+    _file = getattr(sys.modules[_name], "__file__", None)
+    if _file is None or not os.path.realpath(_file).startswith(_PACKAGE_ROOT + os.sep):
+        del sys.modules[_name]
 
 
 class RequestRecord:
