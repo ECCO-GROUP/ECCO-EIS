@@ -1,0 +1,55 @@
+#!/bin/bash
+# Fake singularity for the tests (never a real container).
+# `inspect --labels IMG` prints IMG.labels.
+# `exec [--bind SRC:DST[:ro]]... IMG PROG ARGS` runs the script PROG
+# (a path under /inside_out) on the host, and
+# `exec [--bind ...]... IMG bash -c CMD` runs the command line CMD on the
+# host, with the container's paths mapped: /inside_out and /emu_input_dir
+# to their bind sources (in the script or command text), emu_dir to a
+# directory whose emu/ is the bound host EMU directory (or the image's
+# own emu/), and emu_exe to the image's exe/ if it has one (the split
+# images do; emu.sif doesn't). IMG.root names the directory standing in
+# for the image's root filesystem.
+# The bind sources are also exported as FAKE_INSIDE_OUT,
+# FAKE_EMU_INPUT_DIR and FAKE_INSIDE_ALT, so fake programs (samp.x,
+# do_samp.x) can map container paths they read from files or arguments
+# (/inside_alt is left as is in the command text, as the real programs
+# get it).
+cmd=$1; shift
+if [ "$cmd" = inspect ]; then
+    for a in "$@"; do img=$a; done; cat "$img.labels" 2>/dev/null; exit 0
+fi
+binds=()
+while [ "$1" = --bind ]; do binds+=("$2"); shift 2; done
+img=$1; shift
+echo "exec $(basename "$img") binds=${binds[*]}" >> "${FAKE_EXEC_LOG:-/dev/null}"
+root=$(cat "$img.root")
+C=$(mktemp -d)
+mkdir -p "$C/ecco"
+inside_out=; input=; hostemu=; alt=
+for b in "${binds[@]}"; do
+    src=${b%%:*}; rest=${b#*:}; dst=${rest%%:*}
+    case $dst in
+        /inside_out) inside_out=$src ;;
+        /emu_input_dir) input=$src ;;
+        /inside_alt) alt=$src ;;
+        /ecco/emu) hostemu=$src ;;
+    esac
+done
+export FAKE_INSIDE_OUT=$inside_out FAKE_EMU_INPUT_DIR=$input FAKE_INSIDE_ALT=$alt
+if [ -n "$hostemu" ]; then ln -s "$hostemu" "$C/ecco/emu"
+elif [ -d "$root/emu" ]; then ln -s "$root/emu" "$C/ecco/emu"; fi
+unset emu_exe
+if [ -d "$root/exe" ]; then ln -s "$root/exe" "$C/ecco/exe"; export emu_exe=$C/ecco/exe; fi
+export emu_dir=$C/ecco
+prog=$1; shift
+if [ "$prog" = bash ] && [ "$1" = -c ]; then
+    # The runner's form: a command line, mapped like a script's text
+    sed -e "s#/inside_out#$inside_out#g" -e "s#/emu_input_dir#$input#g" <<< "$2" > "$C/run.sh"
+    shift 2
+else
+    f=$inside_out/${prog#/inside_out/}
+    sed -e "s#/inside_out#$inside_out#g" -e "s#/emu_input_dir#$input#g" "$f" > "$C/run.sh"
+fi
+bash "$C/run.sh" "$@"; s=$?
+rm -rf "$C"; exit $s

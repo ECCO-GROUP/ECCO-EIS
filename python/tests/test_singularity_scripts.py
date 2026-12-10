@@ -12,6 +12,8 @@ from pathlib import Path
 
 import pytest
 
+import fakes
+
 REPO = Path(__file__).resolve().parents[2]
 SING = REPO / "emu" / "singularity"
 COMPILE = SING / "emu_compile_mdl.sh"
@@ -749,44 +751,8 @@ def test_shared_setup_scripts_use_emu_exe_in_the_new_images(tmp_path):
 INSTALL = SING / "install_emu_access.sh"
 EMU_TYPE = SING / "emu_type.sh"
 
-FAKE_SINGULARITY_EXEC = r"""#!/bin/bash
-# fake singularity for the install tests. `inspect --labels IMG` prints
-# IMG.labels; `exec [--bind SRC:DST[:ro]]... IMG PROG` runs PROG on the
-# host with the container's paths mapped: /inside_out and /emu_input_dir
-# to their bind sources, emu_dir to a directory whose emu/ is the bound
-# host EMU directory (or the image's own emu/), and emu_exe to the
-# image's exe/ if it has one (the split images do; emu.sif doesn't).
-cmd=$1; shift
-if [ "$cmd" = inspect ]; then
-    for a in "$@"; do img=$a; done; cat "$img.labels" 2>/dev/null; exit 0
-fi
-binds=()
-while [ "$1" = --bind ]; do binds+=("$2"); shift 2; done
-img=$1; shift
-echo "exec $(basename "$img") binds=${binds[*]}" >> "$FAKE_EXEC_LOG"
-root=$(cat "$img.root")
-C=$(mktemp -d)
-mkdir -p "$C/ecco"
-inside_out=; input=; hostemu=
-for b in "${binds[@]}"; do
-    src=${b%%:*}; rest=${b#*:}; dst=${rest%%:*}
-    case $dst in
-        /inside_out) inside_out=$src ;;
-        /emu_input_dir) input=$src ;;
-        /ecco/emu) hostemu=$src ;;
-    esac
-done
-if [ -n "$hostemu" ]; then ln -s "$hostemu" "$C/ecco/emu"
-elif [ -d "$root/emu" ]; then ln -s "$root/emu" "$C/ecco/emu"; fi
-unset emu_exe
-if [ -d "$root/exe" ]; then ln -s "$root/exe" "$C/ecco/exe"; export emu_exe=$C/ecco/exe; fi
-export emu_dir=$C/ecco
-prog=$1; shift
-f=$inside_out/${prog#/inside_out/}
-sed -e "s#/inside_out#$inside_out#g" -e "s#/emu_input_dir#$input#g" "$f" > "$C/run.sh"
-bash "$C/run.sh" "$@"; s=$?
-rm -rf "$C"; exit $s
-"""
+# The fake singularity for the install tests is the shared one in
+# tests/fakes/ (see its header for what it maps).
 
 
 @pytest.fixture
@@ -797,8 +763,7 @@ def install_env(tmp_path):
     """
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    (bin_dir / "singularity").write_text(FAKE_SINGULARITY_EXEC)
-    (bin_dir / "singularity").chmod(0o755)
+    fakes.install_singularity(bin_dir)
     check_timing = "#!/bin/bash\necho check_timing ran > check_timing.out\n"
 
     def tree(root, layout):
