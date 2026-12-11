@@ -42,9 +42,8 @@ Version 2.0 (12/10/2026)
       singularity/build_images.sh; EMU's scripts and namelists are read
       from an EMU directory on the host. Changes to the analysis
       programs or scripts no longer require rebuilding the MITgcm
-      image. The MITgcm build now uses a fixed ECCO-v4-Configurations
-      commit (f1815e0) instead of the latest one. Results are identical
-      to emu.sif's; installs with emu.sif work as before,
+      image. Results are identical to emu.sif's; installs with emu.sif
+      work as before,
 
    f) Added "emu run samp" (python/README.md), a Python front end
       for the Sampling Tool with the split Singularity images. It
@@ -53,6 +52,12 @@ Version 2.0 (12/10/2026)
       (--answers); the calculation runs directly or as a PBS job
       (--scheduler pbs). Results are identical to emu.sh's. The 1.2a
       bash tools are unchanged,
+
+   g) The MITgcm build (emu_compile_mdl.sh, native and Singularity)
+      now uses a fixed ECCO-v4-Configurations commit (f1815e0, the
+      flux-forced code emu.sif was built from) instead of the latest
+      one; EMU_CONFIG_COMMIT chooses another. The commits used are
+      written to emu/exe/nproc/<N>/BUILD_SOURCES,
 
 Version 1.2a (12/16/2025)
    a) For clarity, re-ordered "monthly/daily" prompt in Sampling

@@ -10,6 +10,10 @@ echo " "
 echo "Compiling MITgcm for EMU (native) ... "
 echo " "
 
+# Environment: EMU_CONFIG_COMMIT, the ECCO-v4-Configurations commit to
+# build (default f1815e0, the flux-forced code emu.sif was built from).
+config_commit=${EMU_CONFIG_COMMIT:-f1815e0}
+
 # ----------------------------------------
 # ID path to EMU tools
 
@@ -84,8 +88,14 @@ if [ ! -d WORKDIR ]; then
     mkdir -p V4r4
     cd V4r4
 
-# 4) Download V4 configurations.
+# 4) Download V4 configurations, at the pinned commit (an unpinned
+#    clone may not match the TAF output or earlier builds)
     git clone https://github.com/ECCO-GROUP/ECCO-v4-Configurations
+    if ! git -C ECCO-v4-Configurations checkout -q "$config_commit"; then
+        echo "emu_compile_mdl.sh: ECCO-v4-Configurations has no commit $config_commit" >&2
+        exit 1
+    fi
+    git -C ECCO-v4-Configurations rev-parse --short=7 HEAD > ${emu_dir}/WORKDIR/CONFIG_COMMIT
 
 # 5) Extract flux-forced configuration of the model.
     mv ECCO-v4-Configurations/ECCOv4\ Release\ 4/flux-forced .
@@ -101,6 +111,16 @@ if [ ! -d WORKDIR ]; then
 else
     cd WORKDIR/MITgcm/V4r4/flux-forced
 fi 
+
+# Record the model source used, next to the executables (the commit
+# recorded when the configuration was cloned; "unknown" for an older WORKDIR)
+if [ -f ${emu_dir}/WORKDIR/CONFIG_COMMIT ]; then
+    used_commit=$(cat ${emu_dir}/WORKDIR/CONFIG_COMMIT)
+else
+    used_commit=unknown
+fi
+echo "MITgcm checkpoint66g" > ${exedir}/BUILD_SOURCES
+echo "ECCO-v4-Configurations ${used_commit}" >> ${exedir}/BUILD_SOURCES
 
 # 7) Load module for compilation. 
 source /usr/local/lib/global.profile
