@@ -1,0 +1,41 @@
+# Runs the unit tests of the emu Python package (python/tests) on every
+# push and pull request. They use only fakes (a local fake ECCO Drive,
+# fake singularity/qsub/git/make), so nothing is downloaded, compiled
+# or run for real. No TAF output, model or image is involved.
+name: Python tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.9: the oldest EMU supports (NAS, penguin); 3.12: a current one
+        python-version: ["3.9", "3.12"]
+    steps:
+      # The full history and tags (some tests read the version from git)
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      # pytest is the only package the tests need (emu itself is stdlib only)
+      - name: Install pytest
+        run: python -m pip install --upgrade pip pytest
+
+      # Run pytest by its script from python/, not `python -m pytest` from
+      # the repo root, where EMU's emu/ folder would hide the emu package
+      - name: Run the tests
+        working-directory: python
+        run: pytest -q tests
