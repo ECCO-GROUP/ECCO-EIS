@@ -7,6 +7,7 @@ on PATH, so nothing is cloned, compiled or run for real.
 """
 
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -441,10 +442,20 @@ def test_existing_image_is_not_overwritten(mini_repo, fake_singularity, tmp_path
 
 def test_scratch_must_be_local(mini_repo, fake_singularity, tmp_path):
     # fakeroot builds fail on NFS ("could not open rootfs"): scratch on an
-    # nfs mount is refused before building
+    # nfs mount is refused before building. A fake stat reports the scratch
+    # directory as nfs, so no real NFS mount is needed
+    bin_dir = fake_singularity[0]
+    nfs_dir = tmp_path / "on_nfs"
+    nfs_dir.mkdir()
+    real_stat = shutil.which("stat")
+    (bin_dir / "stat").write_text(f"""#!/bin/bash
+if [ "$1" = -f ] && [ "${{@: -1}}" = "{nfs_dir}" ]; then echo nfs; exit 0; fi
+exec {real_stat} "$@"
+""")
+    (bin_dir / "stat").chmod(0o755)
     result, _, record = _run_build(mini_repo, fake_singularity, tmp_path, "tools",
                                    "--out", str(tmp_path / "out"),
-                                   env={"EMU_BUILD_SCRATCH": "/net/b230-304-t3/ecco_nfs_1"})
+                                   env={"EMU_BUILD_SCRATCH": str(nfs_dir)})
     assert result.returncode == 2 and "local disk" in result.stderr
     assert not record.exists()
 
