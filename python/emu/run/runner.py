@@ -6,7 +6,9 @@ images, with the binds 1.2a's scripts use:
     <run dir (cwd)>        -> /inside_out
     <alt dir> (optional)   -> /inside_alt     (read-only)
 
-The commands start in /inside_out. The program's stdout and stderr are
+The commands start in /inside_out. Before each run a line says which
+host directories /inside_out and /inside_alt are (the programs print
+the container paths they are given). The program's stdout and stderr are
 inherited (never piped: gfortran fully buffers its output when it isn't a
 terminal, so prompts would come late). Its stdin is either inherited or
 a pipe fed one line at a time from an iterable, flushed per line; the
@@ -17,6 +19,7 @@ are sent once the program has exited.
 import os
 import shlex
 import subprocess
+import sys
 import threading
 
 SINGULARITY = "singularity"
@@ -57,6 +60,16 @@ class SingularityRunner:
                               "`emu setup`; EMU_HOME is not set): this emu is a "
                               "development checkout")
         return cls(os.path.join(home, TREE, "emu"), input_dir)
+
+    def path_note(self, cwd, alt=None):
+        """The line saying which host directories the run's container
+        paths are (/inside_out, and /inside_alt when bound).
+        """
+        # The run directory, and the source directory if there is one
+        note = f"     (In the container, /inside_out is {os.path.abspath(cwd)}"
+        if alt is not None:
+            note += f" and /inside_alt is {os.path.abspath(alt)}"
+        return note + ")"
 
     def command_line(self, image, commands, cwd, alt=None):
         """The singularity exec argument list running `commands` (bash,
@@ -103,6 +116,9 @@ class SingularityRunner:
         reader instead).
         """
         args = self.command_line(image, commands, cwd, alt)
+        # Which host directories the container paths are, shown first
+        sys.stdout.write(self.path_note(cwd, alt) + "\n")
+        sys.stdout.flush()
         # Inherited stdout/stderr; stdin a pipe only when lines are given
         proc = subprocess.Popen(args, cwd=cwd,
                                 stdin=None if stdin is None else subprocess.PIPE)

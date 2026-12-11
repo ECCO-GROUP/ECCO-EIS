@@ -9,6 +9,7 @@ is submitted with a fake qsub (or the command printed).
 """
 
 import os
+import shlex
 import subprocess
 
 import pytest
@@ -154,6 +155,10 @@ def test_rendered_job_has_runner_lines_and_passes_bash_n(world):
     assert w.runner.command_text(container.image, container.commands, str(w.run),
                                  container.alt) in text
     assert "# step: calc" in text
+    # The path note is echoed just before the container's command line
+    note = "echo " + shlex.quote(w.runner.path_note(str(w.run), container.alt))
+    assert note + "\n" + w.runner.command_text(container.image, container.commands,
+                                                str(w.run), container.alt) in text
     script = w.tmp / "job.sh"
     script.write_text(text)
     assert subprocess.run(["bash", "-n", str(script)]).returncode == 0

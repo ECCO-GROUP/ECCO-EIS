@@ -116,6 +116,24 @@ def test_stdout_not_captured(world, capfd):
     assert "oops" in err
 
 
+def test_path_note_names_host_dirs(world):
+    w = world
+    alt = w.inputs / "emu_ref" / "diags"
+    assert w.runner.path_note(str(w.run)) == \
+        "     (In the container, /inside_out is %s)" % w.run
+    assert w.runner.path_note(str(w.run), alt=str(alt)) == \
+        "     (In the container, /inside_out is %s and /inside_alt is %s)" % (w.run, alt)
+
+
+def test_path_note_shown_before_program_output(world, capfd):
+    w = world
+    alt = w.inputs / "emu_ref" / "diags"
+    status = w.runner.run(str(w.image), "echo from the program", str(w.run), alt=str(alt))
+    assert status == 0
+    out, _ = capfd.readouterr()
+    assert out.index("/inside_alt is %s)" % alt) < out.index("from the program")
+
+
 def test_stdin_fed_line_by_line(world):
     w = world
     got = w.run / "got.txt"

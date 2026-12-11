@@ -449,6 +449,13 @@ Singularity tools image, and leaves the same run directory
 byte-identical to 1.2a's. The 1.2a scripts (`emu.sh`, `emu_samp.sh`)
 are unchanged and still work. The other tools follow in later versions.
 
+EMU's programs run in the container and print the container's paths
+(e.g. `State will be sampled from : /inside_alt`). Before each program,
+`emu run` prints a line saying which directories these are, e.g.
+`(In the container, /inside_out is /home/me/samp_runs and /inside_alt
+is /.../emu_input_dir/emu_ref/diags)`; a batch job's log shows the same
+line. `samp.info` in `output/` names the real directory, as in 1.2a.
+
 ### Requirements
 
 An install made by `emu setup` with the Singularity runner and the split

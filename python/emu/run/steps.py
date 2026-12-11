@@ -115,12 +115,14 @@ def job_steps(steps, context):
 
 def part_command(part, runner, job_dir):
     """The bash text running one part from the job directory (in a job
-    script): the runner's command line, or the lines in a subshell with
-    set -e; stdin from /dev/null either way.
+    script): the runner's path note (echo) and command line, or the
+    lines in a subshell with set -e; stdin from /dev/null either way.
     """
-    # A container run: the runner's exact command line
+    # A container run: the note the runner shows, then its exact command line
     if isinstance(part, Container):
-        return runner.command_text(part.image, part.commands, job_dir, part.alt) + " </dev/null"
+        note = "echo " + shlex.quote(runner.path_note(job_dir, part.alt))
+        return note + "\n" + runner.command_text(part.image, part.commands, job_dir,
+                                                  part.alt) + " </dev/null"
     # Shell lines: their own subshell, stopping at the first failure
     return "(\nset -e\n" + part.text + "\n) </dev/null"
 
