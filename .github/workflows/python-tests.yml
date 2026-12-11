@@ -30,6 +30,10 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
+      # screen, for the test of the guided fetch's screen session
+      - name: Install screen
+        run: sudo apt-get update -q && sudo apt-get install -y -q screen
+
       # pytest is the only package the tests need (emu itself is stdlib only)
       - name: Install pytest
         run: python -m pip install --upgrade pip pytest
