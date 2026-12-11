@@ -49,9 +49,9 @@ Version 2.0 (12/10/2026)
       for the Sampling Tool with the split Singularity images. It
       asks samp's own questions, records the answers in the run
       directory (temp/emu_answers.txt) and can replay them
-      (--answers); the calculation runs directly or as a PBS job
-      (--scheduler pbs). Results are identical to emu.sh's. The 1.2a
-      bash tools are unchanged,
+      (--answers); as in 1.2a it runs at once, without a batch job.
+      Results are identical to emu.sh's. The 1.2a bash tools are
+      unchanged,
 
    g) The MITgcm build (emu_compile_mdl.sh, native and Singularity)
       now uses a fixed ECCO-v4-Configurations commit (f1815e0, the

@@ -245,9 +245,26 @@ def test_job_failure_exit_1(install, capsys):
 
 # --- schedulers ---
 
+def test_samp_has_no_batch_job(install, capsys):
+    # As in 1.2a, samp runs here: --scheduler pbs is refused before anything is written
+    write_site(install, batch={"system": "pbs"})
+    assert cli.main(["run", "samp", "--answers", samp.EXAMPLE1_ANSWERS,
+                     "--scheduler", "pbs"]) == 2
+    assert "samp has no batch job" in capsys.readouterr().err
+    assert os.listdir(str(install.run)) == []
+
+
 @pytest.fixture
-def qsub(install, monkeypatch):
-    """The fake qsub first on PATH; its log file."""
+def batch_samp(monkeypatch):
+    """samp treated as a tool with a batch job, so the PBS path of
+    `emu run` (used by the later tools) can be tested with it.
+    """
+    monkeypatch.setattr(samp, "BATCH", True)
+
+
+@pytest.fixture
+def qsub(install, batch_samp, monkeypatch):
+    """The fake qsub first on PATH; its log file (samp given a batch job)."""
     bin_dir = install.tmp / "qsub_bin"
     fakes.install_qsub(bin_dir)
     monkeypatch.setenv("PATH", "%s%s%s" % (bin_dir, os.pathsep, os.environ["PATH"]))
@@ -306,7 +323,7 @@ def test_pbs_needs_a_batch_site(install, qsub, capsys):
     assert os.listdir(str(install.run)) == []
 
 
-def test_bad_walltime_refused_before_running(install, capsys):
+def test_bad_walltime_refused_before_running(install, batch_samp, capsys):
     write_site(install, batch={"system": "pbs"})
     assert cli.main(["run", "samp", "--answers", samp.EXAMPLE1_ANSWERS, "--scheduler", "pbs",
                      "--walltime", "10 minutes"]) == 2
@@ -477,7 +494,7 @@ def test_pbs_line_options_need_pbs(install, option, capsys):
     assert os.listdir(str(install.run)) == []
 
 
-def test_pbs_no_qsub_refused_before_running(install, monkeypatch, capsys):
+def test_pbs_no_qsub_refused_before_running(install, batch_samp, monkeypatch, capsys):
     # No qsub on PATH: refused before any question or file
     i = install
     write_site(i, batch={"system": "pbs"})

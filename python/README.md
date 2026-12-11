@@ -474,22 +474,17 @@ start.
 ### Options
 
     emu run samp [--answers FILE] [--input-dir DIR]
-                 [--scheduler direct|pbs] [--walltime HH:MM:SS] [--no-submit]
-                 [--pbs-directive LINE ...] [--save-settings]
 
 | Option | Meaning |
 |---|---|
 | `--answers FILE` | replay the answers in FILE (e.g. an earlier run's `emu_answers.txt`) instead of asking |
 | `--input-dir DIR` | the EMU input directory (default: the install's `<inputs root>/<release>`). A relative path is made absolute; otherwise it is used as given (links are not resolved), as 1.2a uses the path it is given |
-| `--scheduler direct` | run the calculation now, here (the default) |
-| `--scheduler pbs` | run the calculation as a PBS job (an install with `--batch pbs`). The job script is `<run dir>/temp/pbs_samp.sh`; it ends up in `output/` |
-| `--walltime HH:MM:SS` | pbs: the job's walltime (default: yours in `~/.emu/settings.json`, else the site's) |
-| `--no-submit` | pbs: only write the job script, and print the `qsub` command |
-| `--pbs-directive LINE` | pbs: a `#PBS` line of your own, e.g. `'-W group_list=g12345'` (repeatable). Added to the site's lines; asked for at a terminal when not given |
-| `--save-settings` | pbs: keep the `--pbs-directive` lines in `~/.emu/settings.json` |
 
-The pbs options without `--scheduler pbs` are refused rather than
-ignored.
+samp runs here, at once, as in 1.2a (it takes seconds), so it has no
+batch job: `--scheduler pbs` is refused for it. The `--scheduler pbs`,
+`--walltime`, `--no-submit`, `--pbs-directive` and `--save-settings`
+options are for the tools that run the model, which come in later
+versions.
 
 ### Answers files
 
@@ -512,9 +507,7 @@ answer after its question. Limits:
   backslashes are not processed (only leading and trailing blanks of
   bash-style answers are trimmed);
 - an answer the tool rejects is asked again with the file's next line,
-  as at a terminal; a file that runs out stops the run (exit 1);
-- the `#PBS` lines asked for with `--scheduler pbs` are not samp's
-  questions and are not recorded; give them with `--pbs-directive`.
+  as at a terminal; a file that runs out stops the run (exit 1).
 
 `python/emu/tools/answers/samp_example1.txt` holds the answers of EMU's
 samp reference example 1 (`misc_test_indiv.sh 1`); replaying it
@@ -534,9 +527,9 @@ asked or written.
 
 | Code | Meaning |
 |---|---|
-| 0 | the run finished (with `--scheduler pbs`: the job was submitted, or its script written) |
+| 0 | the run finished |
 | 1 | the tool stopped (e.g. a rejected input), the answers ran out, the calculation failed, or the run was interrupted |
-| 2 | no install or runner, a missing or wrong image, a refused directory, the lock held, a bad answers file header, a bad option, or `qsub` failed |
+| 2 | no install or runner, a missing or wrong image, a refused directory, the lock held, a bad answers file header, or a bad option |
 
 ## For developers
 

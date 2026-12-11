@@ -43,6 +43,8 @@ from . import ToolAbort
 TOOL = "samp"
 # What emu.lock holds while samp runs (emu.sh's name of the tool)
 LOCK_TEXT = "Sampling Tool"
+# samp has no batch job: it runs here, as in 1.2a (it takes seconds)
+BATCH = False
 
 # The texts of emu_samp.sh, exactly (PUBLICDIR filled in by `public`)
 BANNER = [

@@ -3,8 +3,7 @@
     emu inputs fetch --dir DIR (--tools samp,trc | --all) [options]
     emu inputs status --dir DIR [--tools ...]   (reports progress; changes nothing)
     emu setup ...                               (install or update EMU)
-    emu run samp [--answers FILE] [--input-dir DIR] [--scheduler direct|pbs]
-                 [--walltime HH:MM:SS] [--no-submit]
+    emu run samp [--answers FILE] [--input-dir DIR]
 
 Exit codes: 0 everything in place; 1 some files failed or weren't
 attempted (listed, and written to DIR/fetch_failures.txt); 2 usage,
@@ -255,7 +254,7 @@ def build_parser(guided=False):
                             "(default: the install's <inputs root>/<release>)")
     run_p.add_argument("--scheduler", choices=["direct", "pbs"], default="direct",
                        help="run the calculation now, here (direct, the default), or as a "
-                            "PBS job")
+                            "PBS job (for tools that have one; samp runs here, as in 1.2a)")
     run_p.add_argument("--walltime", metavar="HH:MM:SS",
                        help="pbs: the job's walltime (default: yours, else the site's)")
     run_p.add_argument("--no-submit", action="store_true",
@@ -1130,6 +1129,10 @@ def run_tool(args):
             answers = Answers(args.tool, __version__, RUN_RELEASE)
         # The tools image: its labels say it is one, for this release
         image = check_image(image, "tools", [RUN_RELEASE])
+        # A batch job only for tools that have one (samp runs here, as in 1.2a)
+        if args.scheduler == "pbs" and not getattr(tool, "BATCH", False):
+            raise RunRefused(f"{args.tool} has no batch job; it runs here, as emu.sh runs "
+                             "it (leave out --scheduler pbs)")
         # The scheduler, checked before anything runs (PBS: the user's
         # #PBS lines asked for now)
         scheduler = make_scheduler(args, site, runner, args.tool, cwd)
